@@ -28,7 +28,7 @@ If you used OMP Session Manager (`mystravil.omp-manager`), uninstall it first: b
 
 The extension launches every omp with `-e <extension>/out/hook/vscode-session-restore.js`. That omp extension, built on [omp-session-core](https://github.com/MYSTRAVIL/omp-session-core), writes a small record to `<agentDir>/vscode-terminals/` when a session starts or switches, and when the agent starts working, stops, asks a question, waits on a tool approval, or opens a plan review. The sidebar reads those records to map terminals to sessions and to show status.
 
-While a window is open it touches a heartbeat beside each record. A window that crashes or is reopened leaves its omp processes running under VS Code's pty host, which stops reading their output, so they hang. Every window ends omp whose heartbeat went stale, at startup and every ten seconds after, and then restores the sessions they held, so those resume instead of forking. Opening such a session from the sidebar ends its orphan first instead of offering a fork. A session another live window runs is left to that window.
+While a window is open it touches a heartbeat beside each record. A window that crashes or is reopened leaves its omp processes running under VS Code's pty host, which stops reading their output, so they hang. Every window ends omp whose heartbeat went stale, at startup and every ten seconds after, and then restores the sessions they held, so those resume instead of forking. Opening such a session from the sidebar ends its orphan first instead of offering a fork. A session another live window runs is left to that window. Time the machine spends asleep does not count: after a wake, every window and omp gives the heartbeats ten seconds to resume before it judges one stale, so closing the lid does not end any session.
 
 To get status and restore for omp started by hand in a VS Code shell terminal, copy `out/hook/vscode-session-restore.js` from the extension's folder (`~/.vscode/extensions/crioux.omp-code-<version>/`) into your omp extensions directory (`~/.omp/agent/extensions/`). Copy it again after you update the extension. Loading it twice is harmless.
 
@@ -38,9 +38,11 @@ The `OMP` output channel logs each launch with timings: terminal created, proces
 
 ## Session groups
 
-A group keeps related sessions together, whether they are open or closed. Hover a session row and click its folder button to pick a group or create one; the same actions are on the row's context menu. Hover a group header for its actions button (rename, colour, delete). You can also drag a session row onto a group header, and drag a header onto another header to reorder the list; dropping a row below the last group takes it out of its group. A group with no sessions left disappears.
+A group keeps related sessions together, whether they are open or closed. Hover a session row and click its folder button to pick a group or create one; the same actions are on the row's context menu. Hover a group header for its actions button (open or close all its sessions, rename, colour, delete); the header's context menu has the same actions. **Open All Sessions** opens the group's closed sessions one after another, in the group's order. **Close All Sessions** asks first when any of them is working or waiting for input. You can also drag a session row onto a group header, and drag a header onto another header to reorder the list; dropping a row below the last group takes it out of its group. A group with no sessions left disappears.
 
 Groups belong to the workspace, and each grouped session also remembers its group. A session you resume, or one omp moves to a new file, goes back into its group with its colour and place, and missing groups come back in their old order. This covers a window that gets new workspace storage, such as an untitled workspace saved to a `.code-workspace` file when VS Code quits. Taking a session out of its group forgets it everywhere.
+
+**Archive Session** on a row's context menu closes the session's terminal (asking first if it is working or waiting for input) and moves it to **Archived** at the bottom of the list, which starts collapsed. Inside it, archived sessions are split the way `omp.sessions.groupBy` splits the closed ones: by folder, by date, or not at all. An archived session leaves its group for good, and the group disappears if that leaves it empty. Opening an archived session takes it out of the archive, so it shows under Open; **Restore from Archive** takes it out without opening it, and moving it to a group does both. Archived has no action to open all its sessions. The archive belongs to the workspace.
 
 Sessions in a group open in one editor group, so their terminals share a tab strip; `omp.terminalTabsPerGroup` turns that off. Drag a session within its group to reorder it, and drag group headers to reorder the groups themselves; groups are listed above Open. The group keeps its order and membership across VS Code restarts.
 
@@ -197,7 +199,7 @@ On macOS, use `Cmd` instead of `Ctrl`.
 | `omp.sessions.maxShown` | `300` | Most sessions listed. Open sessions always show. |
 | `omp.sessions.showEmpty` | `false` | List sessions that have no prompt yet. |
 | `omp.sessions.sortBy` | `modified` | Sort newest first by `modified` or `created`. |
-| `omp.sessions.groupBy` | `date` | Group the list by `date`, by `folder`, or not at all (`none`). Open sessions always come first. |
+| `omp.sessions.groupBy` | `date` | Group the list by `date`, by `folder`, or not at all (`none`). Open sessions always come first. Archived sessions are split the same way inside **Archived**. In a workspace with several root folders, every row names its root. |
 
 ### Notifications
 

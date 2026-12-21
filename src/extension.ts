@@ -8,7 +8,7 @@ import { leaseHeld } from "./lease";
 import { colorLabel, GROUP_COLORS, SESSION_COLORS, SessionGroups } from "./sessionGroups";
 import { SessionIndex, type SessionInfo } from "./sessions";
 import { systemNotify } from "./systemNotify";
-import { type StateChange, TerminalTracker } from "./tracker";
+import { type SessionState, type StateChange, TerminalTracker } from "./tracker";
 import { UsageService } from "./usage";
 import { UsageMonitor } from "./usageMonitor";
 import { OmpViewProvider, workspaceSessions } from "./views";
@@ -179,10 +179,56 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		// Deleting the group only ungroups its sessions; they keep their place in the tree.
 		if (id) groups.remove(id);
 	};
-	/** The header's actions picker: one list instead of three context menu entries. */
+
+	/** A group's sessions as the sidebar lists them, in the group's manual order. */
+	const groupSessions = async (id: string): Promise<SessionInfo[]> => {
+		await index.ensure();
+		return groups.order(
+			workspaceSessions(index).filter((s) => groups.groupOf(s.id)?.id === id),
+			(s) => s.id,
+		);
+	};
+	/** Whether closing this open session would cut off a turn or a question. */
+	const busy = (state: SessionState | undefined) => state === "working" || state === "subagents" || state === "waiting";
+	const openGroup = async (id: string | undefined) => {
+		const group = id ? groups.group(id) : undefined;
+		if (!group) return;
+		const open = tracker.openSessions();
+		const closed = (await groupSessions(group.id)).filter((s) => !open.has(normPath(s.file)));
+		if (!closed.length) {
+			void vscode.window.showInformationMessage(`Every session in "${group.name}" is already open.`);
+			return;
+		}
+		await tracker.openAll(closed.map((s) => ({ sessionFile: s.file, cwd: s.cwd })));
+	};
+	const closeGroup = async (id: string | undefined) => {
+		const group = id ? groups.group(id) : undefined;
+		if (!group) return;
+		const open = tracker.openSessions();
+		const live = (await groupSessions(group.id)).filter((s) => open.has(normPath(s.file)));
+		if (!live.length) {
+			void vscode.window.showInformationMessage(`No session in "${group.name}" is open.`);
+			return;
+		}
+		const working = live.filter((s) => busy(open.get(normPath(s.file))?.state)).length;
+		if (working) {
+			const close = "Close All";
+			const answer = await vscode.window.showWarningMessage(
+				working === 1 ? `1 session in "${group.name}" is working or waiting for input.` : `${working} sessions in "${group.name}" are working or waiting for input.`,
+				{ modal: true, detail: "Closing ends their omp processes. The sessions stay saved and can be opened again." },
+				close,
+			);
+			if (answer !== close) return;
+		}
+		for (const s of live) tracker.close(s.file);
+	};
+
+	/** The header's actions picker: one list instead of separate context menu entries. */
 	const groupActions = async (id: string) => {
 		const picked = await vscode.window.showQuickPick(
 			[
+				{ label: "Open All Sessions", id: "open" },
+				{ label: "Close All Sessions", id: "close" },
 				{ label: "Rename Group...", id: "rename" },
 				{ label: "Set Group Color...", id: "color" },
 				{ label: "Delete Group", id: "delete" },
@@ -190,9 +236,29 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 			{ placeHolder: groups.group(id)?.name ?? "Group actions" },
 		);
 		if (!picked) return;
-		if (picked.id === "rename") await renameGroup(id);
+		if (picked.id === "open") await openGroup(id);
+		else if (picked.id === "close") await closeGroup(id);
+		else if (picked.id === "rename") await renameGroup(id);
 		else if (picked.id === "color") await colorGroup(id);
 		else deleteGroup(id);
+	};
+
+	/** Archives a session, closing its terminal; asks first when that would cut off a turn or a question. */
+	const archiveSession = async (arg: SessionContext | undefined) => {
+		const id = sessionIdOf(arg);
+		const file = sessionFileOf(arg);
+		if (!id || !file) return;
+		if (busy(tracker.openSessions().get(normPath(file))?.state)) {
+			const archive = "Archive";
+			const answer = await vscode.window.showWarningMessage(
+				`Archive "${index.find(file)?.title ?? "this session"}"?`,
+				{ modal: true, detail: "It is working or waiting for input. Archiving closes its terminal, which ends its omp process." },
+				archive,
+			);
+			if (answer !== archive) return;
+		}
+		groups.archive(id);
+		tracker.close(file);
 	};
 
 	/** Asks for a session, then a group: an existing one, or a new one named now. */
@@ -280,6 +346,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 			const id = groupIdOf(arg);
 			if (id) return groupActions(id);
 		}),
+		vscode.commands.registerCommand("omp.group.openAll", (arg?: GroupContext) => openGroup(groupIdOf(arg))),
+		vscode.commands.registerCommand("omp.group.closeAll", (arg?: GroupContext) => closeGroup(groupIdOf(arg))),
+		vscode.commands.registerCommand("omp.session.archive", archiveSession),
+		vscode.commands.registerCommand("omp.session.unarchive", (arg?: SessionContext) => {
+			const id = sessionIdOf(arg);
+			if (id) groups.unarchive(id);
+		}),
 		vscode.commands.registerCommand("omp.session.delete", async (arg?: SessionContext) => {
 			const file = sessionFileOf(arg);
 			if (!file) return;
@@ -301,7 +374,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 			if (ok !== "Delete") return;
 			// Subagent transcripts live in a sibling directory named like the file without `.jsonl`.
 			const dir = file.replace(/\.jsonl$/, "");
-			if (info) groups.unassign(info.id);
+			if (info) {
+				groups.unassign(info.id);
+				groups.unarchive(info.id);
+			}
 			for (const target of [file, dir]) {
 				try {
 					await vscode.workspace.fs.delete(vscode.Uri.file(target), { recursive: true, useTrash: true });

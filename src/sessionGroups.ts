@@ -24,6 +24,8 @@ interface StoredGroups {
 	colors: Record<string, string>;
 	/** Session id -> position inside its group; see {@link reorderInGroup}. */
 	order: Record<string, number>;
+	/** Archived session ids, which belong to no group; see {@link SessionGroups.archive}. */
+	archived: string[];
 }
 
 export const GROUPS_KEY = "omp.sessionGroups";
@@ -74,7 +76,7 @@ export const SESSION_COLORS: readonly string[] = [
 
 /** A fresh empty state: instances must never share one, since every mutation writes into it. */
 function emptyGroups(): StoredGroups {
-	return { groups: [], members: {}, colors: {}, order: {} };
+	return { groups: [], members: {}, colors: {}, order: {}, archived: [] };
 }
 
 /** Palette colour id -> the word the pickers and menus show. */
@@ -97,7 +99,7 @@ export class SessionGroups implements vscode.Disposable {
 		if (!this.loaded) {
 			const stored = this.ctx.workspaceState.get<StoredGroups>(GROUPS_KEY);
 			this.state = stored && Array.isArray(stored.groups)
-				? { groups: stored.groups, members: stored.members ?? {}, colors: stored.colors ?? {}, order: stored.order ?? {} }
+				? { groups: stored.groups, members: stored.members ?? {}, colors: stored.colors ?? {}, order: stored.order ?? {}, archived: stored.archived ?? [] }
 				: emptyGroups();
 			this.known = new Set(Object.keys(this.state.members));
 			this.loaded = true;
@@ -259,11 +261,45 @@ export class SessionGroups implements vscode.Disposable {
 		this.save();
 	}
 
+	/**
+	 * Archives a session: it leaves its group, for good, and the sidebar lists it under Archived.
+	 * Its group goes if that leaves it empty.
+	 */
+	archive(sessionId: string): void {
+		const state = this.load();
+		if (state.archived.includes(sessionId)) return;
+		const groupId = state.members[sessionId];
+		if (groupId) {
+			// As unassign: a colour set inside the group goes with it.
+			delete state.members[sessionId];
+			delete state.colors[sessionId];
+			delete state.order[sessionId];
+		}
+		state.archived.push(sessionId);
+		this.save();
+		if (groupId) this.dropIfEmpty(groupId);
+	}
+
+	/** Takes a session out of the archive, back among the ungrouped ones. Returns whether it was archived. */
+	unarchive(sessionId: string): boolean {
+		const state = this.load();
+		if (!state.archived.includes(sessionId)) return false;
+		state.archived = state.archived.filter((id) => id !== sessionId);
+		this.save();
+		return true;
+	}
+
+	isArchived(sessionId: string): boolean {
+		return this.load().archived.includes(sessionId);
+	}
+
+	/** Moves a session into a group, taking it out of the archive. */
 	assign(sessionId: string, groupId: string): void {
 		if (!this.group(groupId)) return;
 		const state = this.load();
 		const previous = state.members[sessionId];
 		if (previous === groupId) return;
+		state.archived = state.archived.filter((id) => id !== sessionId);
 		state.members[sessionId] = groupId;
 		delete state.colors[sessionId];
 		state.order[sessionId] = this.nextOrder(state, groupId);

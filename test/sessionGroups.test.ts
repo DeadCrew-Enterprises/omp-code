@@ -189,6 +189,47 @@ test("groups keep their manual order, and saved sessions come back in it", () =>
 	assert.deepEqual(ordered, ["s-a", "s-b", "loose"], "grouped sessions first, in group order; ungrouped last");
 });
 
+test("archiving takes a session out of its group for good, and the emptied group goes", () => {
+	const first = model();
+	const a = first.groups.create("Alpha")!;
+	first.groups.assign("s1", a.id);
+	first.groups.assign("s2", a.id);
+	first.groups.archive("s1");
+	assert.equal(first.groups.isArchived("s1"), true);
+	assert.equal(first.groups.groupOf("s1"), undefined);
+	assert.equal(first.groups.groups().length, 1, "the group still holds s2");
+	first.groups.archive("s2");
+	assert.equal(first.groups.groups().length, 0, "archiving its last session deletes the group");
+	// Restored or opened later, the session does not find its old group again.
+	assert.equal(first.groups.unarchive("s1"), true);
+	assert.equal(first.groups.rejoin("s1"), false);
+	assert.equal(model(first.global).groups.rejoin("s2"), false, "nor in another workspace");
+});
+
+test("an archived session keeps its own colour; one set inside its group goes with the group", () => {
+	const { groups } = model();
+	groups.setSessionColor("loose", "terminal.ansiRed");
+	groups.assign("grouped", groups.create("Alpha")!.id);
+	groups.setSessionColor("grouped", "terminal.ansiGreen");
+	groups.archive("loose");
+	groups.archive("grouped");
+	assert.equal(groups.colorOf("loose"), "terminal.ansiRed");
+	assert.equal(groups.colorOf("grouped"), undefined);
+});
+
+test("moving an archived session to a group restores it, and the archive survives a restart", () => {
+	const { groups, store } = model();
+	groups.archive("s1");
+	groups.archive("s2");
+	assert.equal(groups.unarchive("never-archived"), false);
+	groups.assign("s1", groups.create("Alpha")!.id);
+	assert.equal(groups.isArchived("s1"), false);
+	const ctx = { workspaceState: { get: (key: string) => store.get(key), update: async () => {} }, globalState: memento() } as unknown as vscode.ExtensionContext;
+	const reloaded = new SessionGroups(ctx);
+	assert.equal(reloaded.isArchived("s2"), true);
+	assert.equal(reloaded.isArchived("s1"), false);
+});
+
 test("the model survives a restart", () => {
 	const store = new Map<string, unknown>();
 	const ctx = {

@@ -1,5 +1,6 @@
 import assert = require("node:assert/strict");
-import { test } from "node:test";
+import * as path from "node:path";
+import { afterEach, test } from "node:test";
 import { setImmediate as immediate } from "node:timers/promises";
 import * as vscode from "vscode";
 import type { SessionIndex } from "../src/sessions";
@@ -7,6 +8,68 @@ import { SessionGroups } from "../src/sessionGroups";
 import type { TerminalTracker } from "../src/tracker";
 import type { UsageService } from "../src/usage";
 import { OmpViewProvider } from "../src/views";
+
+const testing = (vscode as unknown as { __testing: { reset: () => void } }).__testing;
+afterEach(() => testing.reset());
+
+/** The session list a provider posts for `sessions`, with `archived` session ids archived. */
+async function postedItems(sessions: { id: string; cwd: string }[], archived: string[] = []) {
+	const list = sessions.map((s) => ({ ...s, file: path.join(s.cwd, `${s.id}.jsonl`), title: s.id, empty: false, created: 1, modified: 1 }));
+	const index = { ensure: async () => {}, list: () => list, onDidChange: new vscode.EventEmitter<void>().event } as unknown as SessionIndex;
+	const tracker = { openSessions: () => new Map(), onDidChange: new vscode.EventEmitter<void>().event } as unknown as TerminalTracker;
+	const usage = { current: undefined, refresh: async () => {}, onDidChange: new vscode.EventEmitter<never>().event } as unknown as UsageService;
+	const store = new Map<string, unknown>();
+	const groups = new SessionGroups({
+		globalState: { get: () => undefined, update: async () => {} },
+		workspaceState: { get: (key: string) => store.get(key), update: async (key: string, value: unknown) => void store.set(key, value) },
+	} as unknown as vscode.ExtensionContext);
+	for (const id of archived) groups.archive(id);
+	const provider = new OmpViewProvider(index, tracker, usage, groups, () => {}, () => {}, () => {}, () => {});
+	const posted: { type?: string; items?: { id: string; detail: string; archived?: boolean }[] }[] = [];
+	let receive: ((m: unknown) => void) | undefined;
+	const view = {
+		visible: true,
+		webview: {
+			options: {},
+			html: "",
+			postMessage: async (m: (typeof posted)[number]) => void posted.push(m),
+			onDidReceiveMessage: (handler: (m: unknown) => void) => {
+				receive = handler;
+				return { dispose() {} };
+			},
+		},
+		onDidChangeVisibility: () => ({ dispose() {} }),
+		onDidDispose: () => ({ dispose() {} }),
+	} as unknown as vscode.WebviewView;
+	try {
+		provider.resolveWebviewView(view);
+		receive?.({ type: "ready" });
+		await immediate();
+		return posted.find((m) => m.type === "sessions")?.items ?? [];
+	} finally {
+		provider.dispose();
+	}
+}
+
+const root = (fsPath: string, index: number) => ({ uri: vscode.Uri.file(fsPath), name: path.basename(fsPath), index });
+
+test("with several root folders a row names its root, so sessions at two roots do not look alike", async () => {
+	const api = path.join(path.sep, "w", "api");
+	const web = path.join(path.sep, "w", "web");
+	(vscode.workspace as unknown as { workspaceFolders: unknown[] }).workspaceFolders = [root(api, 0), root(web, 1)];
+	const items = await postedItems([{ id: "a", cwd: api }, { id: "b", cwd: web }, { id: "c", cwd: path.join(web, "tools") }], ["b"]);
+	assert.deepEqual(
+		items.map((s) => [s.id, s.detail, !!s.archived]),
+		[["a", "api", false], ["b", "web", true], ["c", path.join("web", "tools"), false]],
+	);
+});
+
+test("with one root folder a row shows only the path under it", async () => {
+	const api = path.join(path.sep, "w", "api");
+	(vscode.workspace as unknown as { workspaceFolders: unknown[] }).workspaceFolders = [root(api, 0)];
+	const items = await postedItems([{ id: "a", cwd: api }, { id: "c", cwd: path.join(api, "tools") }]);
+	assert.deepEqual(items.map((s) => [s.id, s.detail]), [["a", ""], ["c", "tools"]]);
+});
 
 test("a reloaded webview gets the session list again even when no session changed", async () => {
 	const session = { id: "s1", file: "/w/a.jsonl", cwd: "/w", title: "A", empty: false, created: 1, modified: 1 };

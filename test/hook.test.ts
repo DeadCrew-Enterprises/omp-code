@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { after, beforeEach, test } from "node:test";
 import type { SessionStateV1 } from "@mystravil/omp-session-core";
 import { emit, pi, publish, publishedEarlier, setContext, setSessionName } from "./fake-core";
-import hook, { abbreviateTitle, BARE_TITLE_ENV, ellipsisTitle, heartbeatExpired, TITLE_COLLAPSE_ENV } from "../hook/vscode-session-restore";
+import hook, { abbreviateTitle, awakeClock, BARE_TITLE_ENV, ellipsisTitle, heartbeatExpired, TITLE_COLLAPSE_ENV } from "../hook/vscode-session-restore";
 
 const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-hook-"));
 const sessionFile = path.join(agentDir, "sessions", "-work-proj", "s.jsonl");
@@ -279,4 +279,52 @@ test("abbreviateTitle keeps the first character of every part", () => {
 test("heartbeatExpired leaves room for an extension host restart", () => {
 	assert.equal(heartbeatExpired(1_000, 9_000), false, "a reload can take several seconds");
 	assert.equal(heartbeatExpired(1_000, 12_000), true, "a window that never comes back ends the session");
+});
+
+test("heartbeatExpired does not count time from before a wake", () => {
+	assert.equal(heartbeatExpired(1_000, 601_000, 600_500), false, "the window has had half a second since the wake");
+	assert.equal(heartbeatExpired(1_000, 611_000, 600_500), true, "and it still has not beaten ten seconds later");
+});
+
+test("awakeClock moves to the first tick after a gap, and stays there while ticks keep coming", () => {
+	let now = 1_000;
+	const clock = awakeClock(() => now);
+	now += 300;
+	assert.equal(clock(), 1_000, "regular ticks keep the start");
+	now += 600_000;
+	const woke = now;
+	assert.equal(clock(), woke, "a tick ten minutes late is a wake");
+	now += 300;
+	assert.equal(clock(), woke);
+});
+
+test("a wake from sleep does not end the session, and a window that stays gone still does", (t) => {
+	t.mock.timers.enable({ apis: ["setInterval", "Date"], now: 1_700_000_000_000 });
+	const exit = t.mock.method(process, "exit", (() => undefined) as unknown as typeof process.exit);
+	const alive = path.join(mapDir, "test-terminal.alive");
+	const touch = () => {
+		fs.mkdirSync(mapDir, { recursive: true });
+		fs.writeFileSync(alive, "");
+		const seconds = Date.now() / 1000;
+		fs.utimesSync(alive, seconds, seconds);
+	};
+	// tick() moves Date to its end before it runs the timers, so a long one would look like a sleep.
+	const run = (ms: number) => {
+		for (let i = 0; i < ms / 300; i++) t.mock.timers.tick(300);
+	};
+	withTitleEnv({}, () => {
+		publish(session());
+		touch();
+		emit("session_start");
+		t.mock.timers.tick(300);
+		assert.equal(exit.mock.callCount(), 0);
+		// The lid closes for ten minutes: timers stop, the wall clock does not.
+		t.mock.timers.setTime(Date.now() + 600_000);
+		t.mock.timers.tick(300);
+		assert.equal(exit.mock.callCount(), 0, "the window has not had a chance to beat since the wake");
+		run(9_600);
+		assert.equal(exit.mock.callCount(), 0, "still inside the ten seconds the window gets");
+		run(600);
+		assert.ok(exit.mock.callCount() > 0, "a window that never beats again ends the session");
+	});
 });

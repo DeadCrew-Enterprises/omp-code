@@ -92,6 +92,8 @@ html { scrollbar-color: auto; }
 @media (prefers-reduced-motion: reduce) { .dot.working, .dot.waiting, .dot.subagents, .dot.launching { animation: none; } }
 .group { display: flex; align-items: center; margin: 10px 0 4px; }
 .group:first-child { margin-top: 0; }
+/* Archived repeats the closed list's folder or date split one level in. */
+.nest { padding-left: 12px; }
 .gtoggle { display: flex; align-items: center; gap: 2px; flex: 1; min-width: 0; padding: 1px 4px 1px 0; border-radius: 3px; text-align: left; white-space: nowrap; }
 .gtoggle:focus-visible, .gnew:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
 .group.collapsed .chev { transform: rotate(-90deg); }
@@ -267,9 +269,36 @@ function groupHtml(key, label, members, detail, cwd) {
 	const collapsed = !searching && !!state.groups[key];
 	return headHtml(key, label, members.length, collapsed, cwd) + (collapsed ? "" : members.map(s => rowHtml(s, detail(s))).join(""));
 }
+/** The folder or date bucket of a closed session for omp.sessions.groupBy; "" for none. */
+function bucketOf(s) { return groupBy === "none" ? "" : groupBy === "folder" ? s.folder : group(s.time); }
+/** Closed sessions by bucket, in list order. */
+function buckets(sessions) {
+	const out = new Map();
+	for (const s of sessions) {
+		const key = bucketOf(s);
+		const members = out.get(key);
+		if (members) members.push(s);
+		else out.set(key, [s]);
+	}
+	return out;
+}
+/**
+ * Headers and rows for closed sessions, split by bucket. The prefix keeps a section's collapse
+ * state apart from another's buckets of the same name; newHere offers the folder's + button.
+ */
+function bucketsHtml(sessions, prefix, newHere) {
+	let html = "";
+	// A folder header already names the folder each row's detail would repeat, and can start a session there.
+	for (const [label, members] of buckets(sessions)) {
+		html += groupBy === "folder"
+			? groupHtml(prefix + "folder:" + label, label, members, () => "", newHere ? members[0].cwd : undefined)
+			: groupHtml(prefix + groupBy + ":" + label, label, members, s => s.detail);
+	}
+	return html;
+}
 let searching = false;
 function rowHtml(s, detail) {
-	const ctx = { webviewSection: "session", file: s.file, id: s.id, group: s.groupId || "", sessionOpen: !!s.state, preventDefaultContextMenuItems: true };
+	const ctx = { webviewSection: "session", file: s.file, id: s.id, group: s.groupId || "", sessionOpen: !!s.state, archived: !!s.archived, preventDefaultContextMenuItems: true };
 	return '<button class="item" tabindex="-1" draggable="true" data-file="' + esc(s.file) + '" data-id="' + esc(s.id) + '" data-vscode-context="' + esc(JSON.stringify(ctx)) + '"'
 		+ ' title="' + esc(s.title) + (s.state ? " (" + STATE_LABEL[s.state] + ")" : "") + '">'
 		+ '<span class="dot' + (s.state ? " " + s.state : "") + '"></span>'
@@ -300,14 +329,13 @@ function renderSessions() {
 	// old layout: open sessions first, then the configured date or folder grouping.
 	const open = [];
 	const named = new Map(groups.map(g => [g.id, []]));
-	const rest = new Map();
+	const rest = [];
+	const archived = [];
 	for (const s of matched) {
+		if (s.archived) { archived.push(s); continue; }
 		if (s.groupId && named.has(s.groupId)) { named.get(s.groupId).push(s); continue; }
 		if (s.state) { open.push(s); continue; }
-		const g = groupBy === "none" ? "" : groupBy === "folder" ? s.folder : group(s.time);
-		const members = rest.get(g);
-		if (members) members.push(s);
-		else rest.set(g, [s]);
+		rest.push(s);
 	}
 	// Live sessions re-render this list about once a second; keep keyboard focus on the same row or header.
 	const active = document.activeElement;
@@ -326,11 +354,14 @@ function renderSessions() {
 			+ '<span class="label"><span>Open</span></span><span class="count">' + open.length + '</span></button></div>'
 			+ (openCollapsed ? "" : open.map(s => rowHtml(s, s.detail)).join(""));
 	}
-	// A folder header already names the folder each row's detail would repeat, and can start a session there.
-	for (const [label, members] of rest) {
-		html += groupBy === "folder"
-			? groupHtml("folder:" + label, label, members, () => "", members[0].cwd)
-			: groupHtml(groupBy + ":" + label, label, members, s => s.detail);
+	html += bucketsHtml(rest, "", true);
+	// Archived sessions go last, split the same way, and start collapsed: its key in state.groups marks it expanded, not collapsed.
+	if (archived.length) {
+		const archivedCollapsed = !searching && !state.groups["archived-shown"];
+		html += '<div class="group">'
+			+ '<button class="gtoggle" tabindex="-1" data-group="archived-shown" aria-expanded="' + !archivedCollapsed + '" title="Archived">' + CHEVRON
+			+ '<span class="label"><span>Archived</span></span><span class="count">' + archived.length + '</span></button></div>'
+			+ (archivedCollapsed ? "" : '<div class="nest">' + bucketsHtml(archived, "archived:", false) + '</div>');
 	}
 	html += '<div class="dropend" data-drop-group="open" title="Drop a session here to remove it from its group"></div>';
 	list.innerHTML = html;
@@ -513,6 +544,8 @@ interface SessionItem {
 	groupId?: string;
 	/** Effective tab colour: the session's own, else its group's. */
 	color?: string;
+	/** Archived and not open: listed under Archived, in no group. */
+	archived?: boolean;
 }
 
 /** A workspace root goes by its name; anything else by the path its row shows as detail. */
@@ -666,9 +699,13 @@ export class OmpViewProvider implements vscode.WebviewViewProvider, vscode.Dispo
 			const rel = folder ? path.relative(folder.uri.fsPath, s.cwd) : s.cwd;
 			const state = live ? (live.launching ? "launching" : (live.state ?? "idle")) : undefined;
 			const group = this.groups.groupOf(s.id);
-			const item: SessionItem = { file: s.file, id: s.id, title: s.title, detail: rel, time: s[sortBy], cwd: s.cwd, state };
+			// With several roots, the row names its root, so sessions at two roots do not look alike.
+			const detail = folders.length > 1 ? folderLabel(folder, rel, folders.length) : rel;
+			const item: SessionItem = { file: s.file, id: s.id, title: s.title, detail, time: s[sortBy], cwd: s.cwd, state };
 			if (groupBy === "folder") item.folder = folderLabel(folder, rel, folders.length);
 			if (group) item.groupId = group.id;
+			// Opening a session un-archives it; until the tracker gets there, an open one lists as open.
+			if (!live && this.groups.isArchived(s.id)) item.archived = true;
 			const color = this.groups.colorOf(s.id);
 			if (color) item.color = color;
 			items.push(item);

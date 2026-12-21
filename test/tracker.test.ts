@@ -215,6 +215,12 @@ test("orphanedOmp finds sessions whose window stopped beating, not fresh, hand-s
 			orphanedOmp(dir, now).map((o) => o.key),
 			["stale"],
 		);
+		assert.deepEqual(orphanedOmp(dir, now, now - 1000), [], "after a wake, other windows get time to beat first");
+		assert.deepEqual(
+			orphanedOmp(dir, now, now - 20_000).map((o) => o.key),
+			["stale"],
+			"one that has not beaten since is gone",
+		);
 	} finally {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
@@ -303,6 +309,51 @@ test("a terminal re-adopted in a workspace with fresh storage rejoins its group,
 	} finally {
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
+});
+
+/** A tracker over grouped state whose launches go through the stubbed `createTerminal`. */
+function groupedTracker() {
+	const store = new Map<string, unknown>();
+	const ctx = {
+		globalState: { get: () => undefined, update: async () => {} },
+		workspaceState: {
+			get: (key: string) => store.get(key),
+			update: async (key: string, value: unknown) => void store.set(key, value),
+		},
+		asAbsolutePath: (p: string) => path.join("/ext", p),
+	} as unknown as vscode.ExtensionContext;
+	const groups = new SessionGroups(ctx);
+	const t = new TerminalTracker(ctx, "hook.ts", index, async () => false, groups);
+	Object.assign(t, { watchForReport: () => {} });
+	const inner = t as unknown as { track(terminal: vscode.Terminal, key: string, cwd: string, sessionFile?: string): unknown };
+	return { t, groups, inner };
+}
+
+test("opening an archived session takes it out of the archive", async () => {
+	const { t, groups } = groupedTracker();
+	groups.archive("old-id");
+	await t.launch({ sessionFile: OLD });
+	assert.equal(groups.isArchived("old-id"), false);
+});
+
+test("openAll opens the closed sessions in order and skips the open ones", async () => {
+	const { t, inner } = groupedTracker();
+	const [a, b, c] = ["a", "b", "c"].map((name) => `C:\\s\\${name}.jsonl`);
+	inner.track({ name: "b" } as vscode.Terminal, "key-b", "", b);
+	await t.openAll([{ sessionFile: a }, { sessionFile: b }, { sessionFile: c }]);
+	const resumed = testing.terminals.map((o) => (o as { shellArgs: string[] }).shellArgs.at(-1));
+	assert.deepEqual(resumed, [a, c]);
+});
+
+test("close ends the terminal running a session or the copy its conversation went on in", () => {
+	const { t, inner } = groupedTracker();
+	let disposed = 0;
+	inner.track({ name: "new", dispose: () => disposed++ } as unknown as vscode.Terminal, "key-new", "", NEW);
+	assert.equal(t.close("C:\\s\\unlisted.jsonl"), false);
+	assert.equal(disposed, 0);
+	// old.jsonl went on in new.jsonl, which is the one running.
+	assert.equal(t.close(OLD), true);
+	assert.equal(disposed, 1);
 });
 
 test("terminal title sync writes nothing while the setting is off", async () => {

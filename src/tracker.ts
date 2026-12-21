@@ -30,6 +30,11 @@ const ALIVE_SUFFIX = ".alive";
 /** Well inside the hook's five-second patience, and cheap enough to run per open session. */
 const HEARTBEAT_MS = 2000;
 /**
+ * A heartbeat tick this much later than due means the machine slept. Other windows have not
+ * beaten since either, so their heartbeats prove nothing until they have had time to.
+ */
+const RESUME_GAP_MS = 2000;
+/**
  * A window that has not beaten for this long is gone. Must match the hook's `ALIVE_TIMEOUT_MS`:
  * the hook exits by itself only while its event loop can run, and a pty nobody reads can block it.
  */
@@ -186,8 +191,9 @@ export interface OrphanedOmp {
  * omp processes whose window stopped beating. A crashed window leaves its ptys open in the
  * shared pty host; omp blocks writing to a pty nobody reads, so its own hook cannot exit.
  * Records written by hand-started omp (`pid-`) have no window to outlive and are skipped.
+ * `awakeSince` is when this window last woke from sleep: no heartbeat counts as older than that.
  */
-export function orphanedOmp(dir: string, now: number): OrphanedOmp[] {
+export function orphanedOmp(dir: string, now: number, awakeSince = Number.NEGATIVE_INFINITY): OrphanedOmp[] {
 	let names: string[];
 	try {
 		names = fs.readdirSync(dir);
@@ -215,7 +221,7 @@ export function orphanedOmp(dir: string, now: number): OrphanedOmp[] {
 			// No heartbeat to judge: a hand-installed hook, or a window that shut down on purpose.
 			continue;
 		}
-		if (now - mtimeMs <= HEARTBEAT_TIMEOUT_MS) continue;
+		if (now - Math.max(mtimeMs, awakeSince) <= HEARTBEAT_TIMEOUT_MS) continue;
 		found.push({ file, aliveFile, key, pid: rec.pid });
 	}
 	return found;
@@ -293,6 +299,9 @@ export class TerminalTracker implements vscode.Disposable {
 	/** A reap ended some omp since the held sessions were last tried. */
 	private heldFreed = false;
 	private beats = 0;
+	/** When the heartbeat last ticked, and when it last came back from a sleep; see {@link RESUME_GAP_MS}. */
+	private lastBeatAt = Date.now();
+	private awakeSince = Number.NEGATIVE_INFINITY;
 	/** Session files (normalized) whose lease check is in flight, so a double click launches once. */
 	private readonly checking = new Set<string>();
 	private readonly changed = new vscode.EventEmitter<void>();
@@ -336,7 +345,14 @@ export class TerminalTracker implements vscode.Disposable {
 		const dir = terminalMapDir();
 		fs.mkdirSync(dir, { recursive: true });
 		await this.reapOrphans(dir);
+		this.lastBeatAt = Date.now();
 		this.heartTimer = setInterval(() => {
+			const now = Date.now();
+			if (now - this.lastBeatAt > HEARTBEAT_MS + RESUME_GAP_MS) {
+				this.awakeSince = now;
+				this.log.info(`Resumed after ${Math.round((now - this.lastBeatAt) / 1000)}s without a heartbeat; other windows get time to beat before any reap`);
+			}
+			this.lastBeatAt = now;
 			this.beat();
 			// A window that died moments before this one started still had a fresh heartbeat.
 			if (++this.beats % REAP_EVERY_BEATS === 0) void this.reapAndRestore();
@@ -393,7 +409,7 @@ export class TerminalTracker implements vscode.Disposable {
 	 */
 	private async reapOrphans(dir: string): Promise<number[]> {
 		const ended: number[] = [];
-		for (const orphan of orphanedOmp(dir, Date.now())) {
+		for (const orphan of orphanedOmp(dir, Date.now(), this.awakeSince)) {
 			if (!isOmpHookProcess(orphan.pid)) {
 				this.log.warn(`[${orphan.key.slice(0, 8)}] omp ${orphan.pid} outlived its window but is not this hook's; leaving it`);
 				continue;
@@ -572,6 +588,26 @@ export class TerminalTracker implements vscode.Disposable {
 		const entry = this.tracked.find((t) => t.terminal === terminal);
 		if (!entry) return undefined;
 		return entry.sessionId ?? (entry.sessionFile ? this.index.find(entry.sessionFile)?.id : undefined);
+	}
+
+	/**
+	 * Opens each session that is not open yet, one at a time and in the order given, as restore
+	 * does: an editor terminal spawns only once its tab is laid out. A held session asks first.
+	 */
+	async openAll(sessions: readonly { sessionFile: string; cwd?: string }[]): Promise<void> {
+		for (const s of sessions) {
+			if (this.running(s.sessionFile) || !(await this.confirmResume(s.sessionFile))) continue;
+			const terminal = await this.launch({ sessionFile: s.sessionFile, cwd: s.cwd });
+			const spawned = await Promise.race([terminal.processId.then(() => true), sleep(SPAWN_WAIT_MS).then(() => false)]);
+			if (!spawned) this.log.warn(`No process ${SPAWN_WAIT_MS}ms after opening ${s.sessionFile}; opening the next session`);
+		}
+	}
+
+	/** Closes the terminal running `sessionFile` or a copy its conversation went on in. Returns whether one was open. */
+	close(sessionFile: string): boolean {
+		const open = this.running(sessionFile);
+		open?.terminal.dispose();
+		return !!open;
 	}
 
 	async open(opts: LaunchOptions): Promise<void> {
@@ -901,11 +937,16 @@ export class TerminalTracker implements vscode.Disposable {
 		}
 	}
 
-	/** Puts the session in `sessionFile` back in its group; see {@link SessionGroups.rejoin}. */
+	/**
+	 * For a session opening: takes it out of the archive, and puts it back in its group; see
+	 * {@link SessionGroups.rejoin}.
+	 */
 	private rejoinGroup(sessionFile: string | undefined): void {
 		if (!this.groups || !sessionFile) return;
 		const id = this.index.find(sessionFile)?.id;
-		if (id) this.groups.rejoin(id, this.index.predecessors(sessionFile));
+		if (!id) return;
+		this.groups.unarchive(id);
+		this.groups.rejoin(id, this.index.predecessors(sessionFile));
 	}
 
 	private noteTerminalId(terminal: vscode.Terminal): void {

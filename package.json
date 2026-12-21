@@ -2,7 +2,7 @@
   "name": "omp-code",
   "displayName": "OMP Code",
   "description": "Oh My Pi sidebar: usage limits, session history, one-click resume, and terminal restore across VS Code restarts.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "crioux",
   "license": "MIT",
   "repository": {
@@ -143,6 +143,26 @@
         "command": "omp.group.delete",
         "title": "Delete Group",
         "category": "OMP"
+      },
+      {
+        "command": "omp.group.openAll",
+        "title": "Open All Sessions",
+        "category": "OMP"
+      },
+      {
+        "command": "omp.group.closeAll",
+        "title": "Close All Sessions",
+        "category": "OMP"
+      },
+      {
+        "command": "omp.session.archive",
+        "title": "Archive Session",
+        "category": "OMP"
+      },
+      {
+        "command": "omp.session.unarchive",
+        "title": "Restore from Archive",
+        "category": "OMP"
       }
     ],
     "keybindings": [
@@ -228,6 +248,26 @@
           "group": "5_group@3"
         },
         {
+          "command": "omp.session.archive",
+          "when": "webviewId == 'omp.main' && webviewSection == 'session' && !archived",
+          "group": "6_archive@1"
+        },
+        {
+          "command": "omp.session.unarchive",
+          "when": "webviewId == 'omp.main' && webviewSection == 'session' && archived",
+          "group": "6_archive@1"
+        },
+        {
+          "command": "omp.group.openAll",
+          "when": "webviewId == 'omp.main' && webviewSection == 'group'",
+          "group": "0_sessions@1"
+        },
+        {
+          "command": "omp.group.closeAll",
+          "when": "webviewId == 'omp.main' && webviewSection == 'group'",
+          "group": "0_sessions@2"
+        },
+        {
           "command": "omp.group.rename",
           "when": "webviewId == 'omp.main' && webviewSection == 'group'",
           "group": "1_edit@1"
@@ -294,6 +334,22 @@
         },
         {
           "command": "omp.group.delete",
+          "when": "false"
+        },
+        {
+          "command": "omp.group.openAll",
+          "when": "false"
+        },
+        {
+          "command": "omp.group.closeAll",
+          "when": "false"
+        },
+        {
+          "command": "omp.session.archive",
+          "when": "false"
+        },
+        {
+          "command": "omp.session.unarchive",
           "when": "false"
         }
       ]

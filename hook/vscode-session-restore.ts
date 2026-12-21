@@ -50,10 +50,35 @@ const ALIVE_SUFFIX = ".alive";
 const ALIVE_TIMEOUT_MS = 10_000;
 /** omp clears an extension-set title whenever it sets the authoritative one (rename, resume, focus swap), so re-assert at this interval. */
 const BARE_TITLE_MS = 300;
+/**
+ * Ticks this far apart, when they are due every {@link BARE_TITLE_MS}, mean the machine slept or
+ * the process was stopped.
+ */
+const RESUME_GAP_MS = 2_000;
 
-/** Whether a window that last touched the heartbeat at `mtimeMs` is gone. */
-export function heartbeatExpired(mtimeMs: number, now: number): boolean {
-	return now - mtimeMs > ALIVE_TIMEOUT_MS;
+/**
+ * Whether a window that last touched the heartbeat at `mtimeMs` is gone. `awakeSince` is when
+ * this process last started or woke: time before it proves nothing. After a sleep the
+ * heartbeat is as old as the sleep, and the window has not yet had a chance to touch it.
+ */
+export function heartbeatExpired(mtimeMs: number, now: number, awakeSince = Number.NEGATIVE_INFINITY): boolean {
+	return now - Math.max(mtimeMs, awakeSince) > ALIVE_TIMEOUT_MS;
+}
+
+/**
+ * Returns a clock to call on every tick; it answers when the ticks last ran without a gap, which
+ * is the process start or its last wake. Timers stop while the machine sleeps, so the first
+ * tick after a wake arrives with a wall-clock gap as long as the sleep.
+ */
+export function awakeClock(now: () => number = Date.now, gapMs = RESUME_GAP_MS): () => number {
+	let last = now();
+	let since = last;
+	return () => {
+		const at = now();
+		if (at - last > gapMs) since = at;
+		last = at;
+		return since;
+	};
 }
 
 /** `Fix the user-auth bug` -> `Fix the user-auth…`: a fixed width keeps the tab narrow. */
@@ -248,7 +273,7 @@ export default function (pi: TitleApi): void {
 	};
 	// A window that crashed takes its extension host with it but leaves the pty host running.
 	// Exiting here frees the session so the next window resumes it by id instead of forking.
-	const exitWithWindow = (): void => {
+	const exitWithWindow = (since: number): void => {
 		const target = targetOf(core.state());
 		if (!target) return;
 		const key = path.basename(target.file, ".json");
@@ -259,7 +284,7 @@ export default function (pi: TitleApi): void {
 			// No heartbeat: a hand-installed hook, or a window that shut down on purpose.
 			return;
 		}
-		if (heartbeatExpired(mtimeMs, Date.now())) process.exit(0);
+		if (heartbeatExpired(mtimeMs, Date.now(), since)) process.exit(0);
 	};
 	// omp loads extensions concurrently and starts the session in those already loaded. When
 	// another extension's copy of the core publishes the first state before this file
@@ -269,10 +294,15 @@ export default function (pi: TitleApi): void {
 		safely(() => write(core.state()));
 		titleContext = ctx;
 		safely(applyTitle);
-		titleTimer ??= setInterval(() => {
-			safely(applyTitle);
-			safely(exitWithWindow);
-		}, BARE_TITLE_MS);
+		if (!titleTimer) {
+			const awakeSince = awakeClock();
+			titleTimer = setInterval(() => {
+				// Every tick, so the first one after a wake sees the gap.
+				const since = awakeSince();
+				safely(applyTitle);
+				safely(() => exitWithWindow(since));
+			}, BARE_TITLE_MS);
+		}
 	});
 	// A `task` tool call runs a subagent; the main session is busy until its result arrives.
 	const taskStarted = (event: unknown): void => {

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.1
+
+- Fix: putting the Mac to sleep closed every omp session. After a wake, each omp found its window's heartbeat as old as the sleep and exited before the window could touch it again, and the window then forgot the sessions. Heartbeats now count only time the machine was awake, in omp and in the orphan cleanup that ends sessions of other windows.
+- Session groups: **Open All Sessions** and **Close All Sessions**, from the group header's actions button or its context menu.
+- Archive: **Archive Session** on a row's context menu closes the session and lists it under **Archived**, out of its group. Opening it, **Restore from Archive**, or moving it to a group takes it back out. Inside Archived, sessions are split by folder or date like the closed ones.
+- In a workspace with several root folders, a session row names its root folder, so sessions at the roots of two folders no longer look alike.
+
 ## 0.1.0
 
 First release as OMP Code, a fork of [OMP Session Manager](https://github.com/MYSTRAVIL/vscode-omp-manager) 0.6.1 by MYSTRAVIL. Its extension id is `crioux.omp-code`: uninstall `mystravil.omp-manager` before installing it, or both restore your sessions.
