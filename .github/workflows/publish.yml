@@ -1,0 +1,58 @@
+name: Publish
+
+# Push a v* tag (`npm version patch|minor|major` then `git push --follow-tags`).
+# Publishes to the Visual Studio Marketplace and Open VSX with OIDC trusted
+# publishing, then attaches the vsix to a GitHub Release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      # `vsce package` runs `vscode:prepublish`, which bundles the omp hook with Bun.
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - run: npm ci
+      - name: Check the tag matches package.json
+        run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+      - run: npm run compile
+      - run: npm test
+      - run: npm run package
+      - name: Publish to Visual Studio Marketplace
+        run: npx vsce publish --oidc --skip-duplicate --packagePath "omp-code-${GITHUB_REF_NAME#v}.vsix"
+      - name: Publish to Open VSX
+        env:
+          # Bootstrap token for the first release or a pending namespace; once
+          # the trusted publisher is registered, remove the secret so OIDC is used.
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          vsix="omp-code-${GITHUB_REF_NAME#v}.vsix"
+          if [ -n "$OVSX_PAT" ]; then
+            npx ovsx publish "$vsix" --skip-duplicate
+          else
+            npx ovsx publish "$vsix" --trusted-publishing --skip-duplicate
+          fi
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          # This version's CHANGELOG section becomes the release notes.
+          awk -v v="$version" '$0 == "## " v {f=1; next} /^## /{f=0} f' CHANGELOG.md > notes.md
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "omp-code-$version.vsix" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "omp-code-$version.vsix" --title "$GITHUB_REF_NAME" --notes-file notes.md
+          fi

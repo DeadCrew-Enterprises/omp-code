@@ -2,17 +2,17 @@
   "name": "omp-code",
   "displayName": "OMP Code",
   "description": "Oh My Pi sidebar: usage limits, session history, one-click resume, and terminal restore across VS Code restarts.",
-  "version": "0.1.1",
-  "publisher": "crioux",
+  "version": "0.1.2",
+  "publisher": "DeadCrewEnterprises",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/crioux/omp-code.git"
+    "url": "https://github.com/DeadCrew-Enterprises/omp-code.git"
   },
   "bugs": {
-    "url": "https://github.com/crioux/omp-code/issues"
+    "url": "https://github.com/DeadCrew-Enterprises/omp-code/issues"
   },
-  "homepage": "https://github.com/crioux/omp-code#readme",
+  "homepage": "https://github.com/DeadCrew-Enterprises/omp-code#readme",
   "keywords": [
     "omp",
     "oh-my-pi",
@@ -670,7 +670,8 @@
     "@mystravil/omp-session-core": "0.1.2",
     "@types/node": "^22.0.0",
     "@types/vscode": "^1.90.0",
-    "@vscode/vsce": "^3.2.0",
+    "@vscode/vsce": "^4.1.1",
+    "ovsx": "^1.5.0",
     "typescript": "^5.6.0"
   }
 }

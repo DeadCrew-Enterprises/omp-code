@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2
+
+- Published by DeadCrew Enterprises: the extension id is now `DeadCrewEnterprises.omp-code` (was `crioux.omp-code`). Uninstall the old id if you installed it.
+- Releases publish to the Visual Studio Marketplace and Open VSX from the `Publish` GitHub Actions workflow.
+
 ## 0.1.1
 
 - Fix: putting the Mac to sleep closed every omp session. After a wake, each omp found its window's heartbeat as old as the sleep and exited before the window could touch it again, and the window then forgot the sessions. Heartbeats now count only time the machine was awake, in omp and in the orphan cleanup that ends sessions of other windows.

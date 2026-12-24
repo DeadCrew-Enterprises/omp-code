@@ -20,7 +20,7 @@ A VS Code sidebar for [Oh My Pi](https://github.com/can1357/oh-my-pi) (`omp`), t
 
 ## Install
 
-Download the `.vsix` from the latest [GitHub release](https://github.com/crioux/omp-code/releases) and install it with `code --install-extension omp-code-<version>.vsix`.
+Install **OMP Code** from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=DeadCrewEnterprises.omp-code) or [Open VSX](https://open-vsx.org/extension/DeadCrewEnterprises/omp-code), or download the `.vsix` from the latest [GitHub release](https://github.com/DeadCrew-Enterprises/omp-code/releases) and install it with `code --install-extension omp-code-<version>.vsix`.
 
 If you used OMP Session Manager (`mystravil.omp-manager`), uninstall it first: both extensions run omp sessions and would restore them twice. OMP Code is a different extension to VS Code, so it starts without the old one's open-session list and groups.
 
@@ -30,7 +30,7 @@ The extension launches every omp with `-e <extension>/out/hook/vscode-session-re
 
 While a window is open it touches a heartbeat beside each record. A window that crashes or is reopened leaves its omp processes running under VS Code's pty host, which stops reading their output, so they hang. Every window ends omp whose heartbeat went stale, at startup and every ten seconds after, and then restores the sessions they held, so those resume instead of forking. Opening such a session from the sidebar ends its orphan first instead of offering a fork. A session another live window runs is left to that window. Time the machine spends asleep does not count: after a wake, every window and omp gives the heartbeats ten seconds to resume before it judges one stale, so closing the lid does not end any session.
 
-To get status and restore for omp started by hand in a VS Code shell terminal, copy `out/hook/vscode-session-restore.js` from the extension's folder (`~/.vscode/extensions/crioux.omp-code-<version>/`) into your omp extensions directory (`~/.omp/agent/extensions/`). Copy it again after you update the extension. Loading it twice is harmless.
+To get status and restore for omp started by hand in a VS Code shell terminal, copy `out/hook/vscode-session-restore.js` from the extension's folder (`~/.vscode/extensions/deadcrewenterprises.omp-code-<version>/`) into your omp extensions directory (`~/.omp/agent/extensions/`). Copy it again after you update the extension. Loading it twice is harmless.
 
 OMP sets the terminal title to its session name, prefixed with `π >`. VS Code shows a terminal's title only when `terminal.integrated.tabs.title` includes `${sequence}`, so `omp.terminalSessionTitle`, off by default, writes `${sequence}` to the workspace settings and gives newly launched sessions the OMP icon. The icon replaces the prefix, so those tabs show the bare session name. `omp.terminalTabDescription` (on by default) controls the working-folder subtitle, and `omp.terminalTitleCollapse` shortens unfocused tab titles (`none`, `ellipsis`, or `initials`); `omp.terminalTabGroup` picks the editor group a session opens in. Both templates cover every terminal in the workspace. Turning a setting off restores the workspace value it replaced, and a template you set yourself is never claimed. Terminals already running keep their old title until you restart them. With the session title off, add `${sequence}` to the template yourself to see titles.
 
@@ -65,7 +65,7 @@ The handler file:
 ```json
 {
   "v": 1,
-  "extension": "crioux.omp-code",
+  "extension": "DeadCrewEnterprises.omp-code",
   "version": "0.1.0",
   "launcher": "C:\\Users\\me\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe",
   "focusRequests": 1,
@@ -224,7 +224,7 @@ npm test        # unit tests with a vscode stub
 
 1. Add a `## <version>` section to `CHANGELOG.md`.
 2. Run `npm version patch` (or `minor`, `major`). It bumps `package.json`, commits, and tags `v<version>`.
-3. Run `git push --follow-tags`. The Release workflow tests, packages, and publishes a GitHub release with the `.vsix` and the changelog section as notes.
+3. Run `git push --follow-tags`. The Publish workflow tests, packages, publishes the extension to the Visual Studio Marketplace and Open VSX, and creates a GitHub release with the `.vsix` and the changelog section as notes.
 
 ## License
 
