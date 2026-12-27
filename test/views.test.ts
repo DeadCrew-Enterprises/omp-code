@@ -15,6 +15,9 @@ afterEach(() => testing.reset());
 /** No session's memory is known. */
 const noMemory = { of: () => undefined, refresh: async () => {}, onDidChange: new vscode.EventEmitter<void>().event };
 
+/** The page of the last provider asked for its items. */
+let html = "";
+
 /** The session list a provider posts for `sessions`, with `archived` session ids archived. */
 async function postedItems(sessions: { id: string; cwd: string; size?: number }[], archived: string[] = []) {
 	const list = sessions.map((s) => ({ ...s, file: path.join(s.cwd, `${s.id}.jsonl`), title: s.id, empty: false, created: 1, modified: 1 }));
@@ -27,7 +30,7 @@ async function postedItems(sessions: { id: string; cwd: string; size?: number }[
 		workspaceState: { get: (key: string) => store.get(key), update: async (key: string, value: unknown) => void store.set(key, value) },
 	} as unknown as vscode.ExtensionContext);
 	for (const id of archived) groups.archive(id);
-	const provider = new OmpViewProvider(index, tracker, usage, groups, () => {}, () => {}, () => {}, () => {}, noMemory, () => {});
+	const provider = new OmpViewProvider(index, tracker, usage, groups, () => {}, () => {}, noMemory, () => {});
 	const posted: { type?: string; items?: { id: string; detail: string; archived?: boolean }[] }[] = [];
 	let receive: ((m: unknown) => void) | undefined;
 	const view = {
@@ -48,6 +51,7 @@ async function postedItems(sessions: { id: string; cwd: string; size?: number }[
 		provider.resolveWebviewView(view);
 		receive?.({ type: "ready" });
 		await immediate();
+		html = view.webview.html;
 		return posted.find((m) => m.type === "sessions")?.items ?? [];
 	} finally {
 		provider.dispose();
@@ -61,6 +65,15 @@ test("a row warns about a large session file without its size, which changes all
 });
 
 const root = (fsPath: string, index: number) => ({ uri: vscode.Uri.file(fsPath), name: path.basename(fsPath), index });
+
+test("hovering, focusing or selecting a session row changes its colours only, so nothing in it moves", async () => {
+	await postedItems([{ id: "a", cwd: "/w" }]);
+	const css = html.slice(html.indexOf("<style>"), html.indexOf("</style>")).replace(/\/\*[\s\S]*?\*\//g, "");
+	const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, selector]) => /\.item[\w.-]*:(hover|focus|active)/.test(selector));
+	assert.ok(rules.length >= 2, "the page has such rules");
+	const changed = rules.flatMap(([, , body]) => body.split(";").map((d) => d.split(":")[0].trim()).filter(Boolean));
+	assert.deepEqual([...new Set(changed)].sort(), ["background", "outline"]);
+});
 
 test("with several root folders a row names its root, so sessions at two roots do not look alike", async () => {
 	const api = path.join(path.sep, "w", "api");
@@ -93,7 +106,7 @@ test("a reloaded webview gets the session list again even when no session change
 			update: async (key: string, value: unknown) => void (value === undefined ? store.delete(key) : store.set(key, value)),
 		},
 	} as unknown as vscode.ExtensionContext);
-	const provider = new OmpViewProvider(index, tracker, usage, groups, () => {}, () => {}, () => {}, () => {}, noMemory, () => {});
+	const provider = new OmpViewProvider(index, tracker, usage, groups, () => {}, () => {}, noMemory, () => {});
 	const posted: { type?: string }[] = [];
 	let receive: ((m: unknown) => void) | undefined;
 	let visibility: (() => void) | undefined;

@@ -6,9 +6,9 @@ A VS Code sidebar for [Oh My Pi](https://github.com/can1357/oh-my-pi) (`omp`), t
 
 - **Usage limits.** Shows the output of `omp usage` per provider, with a countdown and the local reset time. Optional status bar item and a warning when a limit gets close.
 - **Session history.** Lists your omp sessions for the current workspace, or all of them, grouped by date or folder. Groups collapse, and a folder group's `+` starts a new session there. Click a session to resume it in a terminal.
-- **Session groups.** Keep related sessions together under a name and colour: use a row's folder button, or drag it onto a group. A group's sessions open in one shared editor group and stay together in the list. Drag group headers to reorder them.
+- **Session groups.** Keep related sessions together under a name and colour: choose **Move Session to Group...** on a row's context menu, or drag it onto a group. A group's sessions open in one shared editor group and stay together in the list. Drag group headers to reorder them.
 - **Live status.** Each open session's dot says what it is doing: green and pulsing while it processes a prompt or runs a tool call, blue and pulsing while it waits on your answer or approval, orange and pulsing while it waits on subagents it spawned, and steady green when idle. Notifies you, in VS Code or through the OS, when a background session finishes or asks a question.
-- **Restore on startup.** Reopens the omp sessions that were open when VS Code closed, in the same tab order. Can ask first.
+- **Restore on startup.** Reopens the omp sessions that were open when VS Code closed, in the editor groups and tab positions they had. Can ask first.
 - **Session details and cleanup.** See how much memory, disk and context a session uses, and compact, trim or restart it from the same place. A warning icon marks sessions that have grown too large.
 - **Context menu.** Open in editor or panel, copy the session id or file path, reveal the session file, delete a closed session, show its details.
 - **Launch requests.** Another program on the same machine, such as [omp-remote](https://github.com/MYSTRAVIL/omp-remote), can start omp in the window that has the project open, or in a new window.
@@ -39,7 +39,7 @@ The `OMP` output channel logs each launch with timings: terminal created, proces
 
 ## Session groups
 
-A group keeps related sessions together, whether they are open or closed. Hover a session row and click its folder button to pick a group or create one; the same actions are on the row's context menu. Hover a group header for its actions button (open or close all its sessions, rename, colour, delete); the header's context menu has the same actions. **Open All Sessions** opens the group's closed sessions one after another, in the group's order. **Close All Sessions** asks first when any of them is working or waiting for input. You can also drag a session row onto a group header, and drag a header onto another header to reorder the list; dropping a row below the last group takes it out of its group. A group with no sessions left disappears.
+A group keeps related sessions together, whether they are open or closed. Choose **Move Session to Group...** on a session row's context menu to pick a group or create one. Hover a group header for its actions button (open or close all its sessions, rename, colour, delete); the header's context menu has the same actions. **Open All Sessions** opens the group's closed sessions one after another, in the group's order. **Close All Sessions** asks first when any of them is working or waiting for input. You can also drag a session row onto a group header, and drag a header onto another header to reorder the list; dropping a row below the last group takes it out of its group. A group with no sessions left disappears.
 
 Groups belong to the workspace, and each grouped session also remembers its group. A session you resume, or one omp moves to a new file, goes back into its group with its colour and place, and missing groups come back in their old order. This covers a window that gets new workspace storage, such as an untitled workspace saved to a `.code-workspace` file when VS Code quits. Taking a session out of its group forgets it everywhere.
 
@@ -47,7 +47,7 @@ Groups belong to the workspace, and each grouped session also remembers its grou
 
 Sessions in a group open in one editor group, so their terminals share a tab strip; `omp.terminalTabsPerGroup` turns that off. Drag a session within its group to reorder it, and drag group headers to reorder the groups themselves; groups are listed above Open. The group keeps its order and membership across VS Code restarts.
 
-A session's row shows the colour of its group, or its own colour from **Set Tab Color...** (the row's colour button, or the context menu). Both colour pickers start with **No colour**: it clears a group's colour, or a session's own colour, after which the group's applies again. Editor tabs ignore a terminal's colour option, so the extension colours them through VS Code's file decorations: the tab text takes the group's colour, and a session with a colour of its own shows it as a square badge after the name. The badge is an emoji square because VS Code gives a tab a single decoration colour, which would otherwise tint the text too, so a session's colour is one of the five with a square badge: red, green, yellow, blue, or purple. Group colours still use the full palette, because they tint the text. Colour markers in the sidebar are squares as well, so they do not read as the round session-state dot. Colours change on open tabs at once.
+A session's row shows the colour of its group, or its own colour from **Set Session Color...** on its context menu. Both colour pickers start with **No colour**: it clears a group's colour, or a session's own colour, after which the group's applies again. Editor tabs ignore a terminal's colour option, so the extension colours them through VS Code's file decorations: the tab text takes the group's colour, and a session with a colour of its own shows it as a square badge after the name. The badge is an emoji square because VS Code gives a tab a single decoration colour, which would otherwise tint the text too, so a session's colour is one of the five with a square badge: red, green, yellow, blue, or purple. Group colours still use the full palette, because they tint the text. Colour markers in the sidebar are squares as well, so they do not read as the round session-state dot. Colours change on open tabs at once.
 
 ## Session details
 
@@ -55,7 +55,7 @@ A session's row shows the colour of its group, or its own colour from **Set Tab 
 
 | Field | Action | What it does |
 | --- | --- | --- |
-| Memory | **Restart** | Closes omp and resumes the session in the same place. omp does not give back memory it once used, so a restart is what frees it. |
+| Memory | **Restart** | Closes omp and resumes the session in the same tab: its position and editor group, locked or not, stay as they are, and so do the other tabs, the layout and the keyboard focus. omp does not give back memory it once used, so a restart is what frees it. |
 | Session file | **Trim** | Removes history that the last compaction already summarized. omp only ever appends to a session file, so everything from before a compaction stays in it, and resuming loads it again. An open session is closed, trimmed and resumed. |
 | Context | **Compact** | Has omp write a handoff at low thinking, then puts the thinking level back. omp allows a handoff 16,384 output tokens, thinking included, and at a high level the thinking can use them up. If the handoff fails, omp archives the history as images (`snapcompact`), and if that fails too it writes a plain summary (`soft`). |
 | Trim backups | **Delete backup...** | Frees the disk space a trim saved. |
@@ -196,7 +196,7 @@ On macOS, use `Cmd` instead of `Ctrl`.
 | `omp.terminalTabsPerGroup` | `true` | Give each session group its own locked editor group. Sessions outside a group follow `omp.terminalTabGroup`. |
 | `omp.terminalIcon` | `sparkle` | Codicon id for omp terminal tabs. |
 | `omp.terminalColor` | empty | Theme color id for omp terminal tabs, for example `terminal.ansiMagenta`. |
-| `omp.restoreOnStartup` | `always` | Reopen the sessions that were open when VS Code closed: `always`, `ask`, or `never`. |
+| `omp.restoreOnStartup` | `always` | Reopen the sessions that were open when VS Code closed, in the editor groups and tab positions they had: `always`, `ask`, or `never`. |
 | `omp.restoreContinuesTurns` | `false` | Restore with `omp --restore` instead of `--resume`, so a turn that VS Code closing or crashing cut off goes on, with its subagents. Needs omp 18.10.3 or later. |
 | `omp.focusOnStartup` | `true` | Open the OMP sidebar at startup instead of the last active view, such as Explorer. |
 | `omp.closeLaunchedWindow` | `true` | Close a window that was opened for a [launch request](#launch-requests), such as a session started on the phone through omp-remote, when its last omp session ends. Other windows never close. |

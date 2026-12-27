@@ -4,6 +4,7 @@ import Module = require("node:module");
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { EditorArea, TabInputTerminal, TabInputText, TabInputWebview } from "./editorArea";
 
 // The tracker reads and ends omp processes recorded in the agent directory; tests never touch the real one.
 process.env.PI_CODING_AGENT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "omp-test-agent-"));
@@ -52,8 +53,8 @@ const values = new Map<string, unknown>();
 const updates: Array<{ key: string; value: unknown; target: number | undefined }> = [];
 /** Every command a test asked VS Code to run, in order. */
 const commands: string[] = [];
-/** Editor groups the extension inspects; tests set them before launching. */
-const tabGroups = { all: [] as Array<{ viewColumn: number }>, activeTabGroup: { viewColumn: 1 } };
+/** The editor groups and terminals the extension sees. */
+const area = new EditorArea();
 const configurationChanged = new EventEmitter<{ affectsConfiguration(section: string): boolean }>();
 /** Options of every terminal the extended extension created. */
 const terminals: unknown[] = [];
@@ -88,9 +89,13 @@ const stub = {
 	TerminalLocation: { Panel: 1, Editor: 2 },
 	ViewColumn: { Active: -1 },
 	TerminalExitReason: { Shutdown: "shutdown" },
+	TabInputTerminal,
+	TabInputText,
+	TabInputWebview,
 	commands: {
-		executeCommand: async (command: string) => {
+		executeCommand: async (command: string, ...args: unknown[]) => {
 			commands.push(command);
+			area.run(command, args);
 			return undefined;
 		},
 	},
@@ -103,21 +108,27 @@ const stub = {
 	},
 	// Tests replace showWarningMessage to answer prompts.
 	window: {
+		state: { focused: true },
 		createOutputChannel: () => ({ info() {}, warn() {}, dispose() {} }),
 		showWarningMessage: async (): Promise<string | undefined> => undefined,
 		showInformationMessage: async (): Promise<string | undefined> => undefined,
-		createTerminal: (options: unknown) => {
-			const terminal = { creationOptions: options, processId: Promise.resolve(0), show() {} };
+		createTerminal: (options: Record<string, unknown>) => {
+			const terminal = area.createTerminal(options);
 			terminals.push(options);
 			created.push(terminal);
 			return terminal;
 		},
-		terminals: [] as unknown[],
-		tabGroups,
-		activeTerminal: undefined as unknown,
+		createWebviewPanel: (viewType: string, title: string, at: { viewColumn: number }) => area.createWebviewPanel(viewType, title, at),
+		get terminals(): unknown[] {
+			return area.terminals;
+		},
+		tabGroups: area.tabGroups,
+		get activeTerminal(): unknown {
+			return area.activeTerminal;
+		},
 		onDidOpenTerminal: () => ({ dispose() {} }),
-		onDidCloseTerminal: () => ({ dispose() {} }),
-		onDidChangeActiveTerminal: () => ({ dispose() {} }),
+		onDidCloseTerminal: area.onDidCloseTerminal,
+		onDidChangeActiveTerminal: area.onDidChangeActiveTerminal,
 		onDidChangeActiveTextEditor: () => ({ dispose() {} }),
 	},
 	/** Not part of the VS Code API: state and controls for the tests. */
@@ -125,7 +136,7 @@ const stub = {
 		values,
 		updates,
 		commands,
-		tabGroups,
+		area,
 		terminals,
 		created,
 		/** Fires the configuration change listener for `section`. */
@@ -141,9 +152,7 @@ const stub = {
 			values.clear();
 			updates.length = 0;
 			commands.length = 0;
-			tabGroups.all = [];
-			tabGroups.activeTabGroup = { viewColumn: 1 };
-			stub.window.activeTerminal = undefined;
+			area.reset();
 			terminals.length = 0;
 			created.length = 0;
 			updateFailure = undefined;

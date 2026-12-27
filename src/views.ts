@@ -112,12 +112,6 @@ html { scrollbar-color: auto; }
 .gmenu { flex: none; display: flex; padding: 1px; border-radius: 3px; opacity: 0; }
 .group:hover .gmenu, .gmenu:focus-visible { opacity: 1; }
 .gmenu:hover { background: var(--vscode-toolbar-hoverBackground); }
-/* Move this session to a group; shown while the row is hovered or focused. */
-.gmove { flex: none; display: none; padding: 1px; border-radius: 3px; opacity: .8; }
-.item:hover .gmove, .item:hover .gcolor, .item:focus .gmove, .item:focus .gcolor { display: flex; }
-.gcolor { flex: none; display: none; padding: 1px; border-radius: 3px; opacity: .8; }
-.gcolor:hover { opacity: 1; background: var(--vscode-toolbar-hoverBackground); }
-.gmove:hover { opacity: 1; background: var(--vscode-toolbar-hoverBackground); }
 /* Memory or session file over its limit; always shown, and opens the session's details. */
 .rowwarn { flex: none; display: flex; padding: 1px; border-radius: 3px; color: var(--vscode-editorWarning-foreground); }
 .rowwarn:hover { background: var(--vscode-toolbar-hoverBackground); }
@@ -136,8 +130,6 @@ html { scrollbar-color: auto; }
 const CHEVRON_SVG = `<svg class="chev" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M7.976 10.072l4.357-4.357.62.618L8.284 11h-.618L3 6.333l.619-.618 4.357 4.357z"/></svg>`;
 const PLUS_SVG = `<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M14 7v1H8v6H7V8H1V7h6V1h1v6h6z"/></svg>`;
 const MORE_SVG = `<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M4 8a1 1 0 1 1-2 0 1 1 0 0 1 2 0zm5 0a1 1 0 1 1-2 0 1 1 0 0 1 2 0zm5 0a1 1 0 1 1-2 0 1 1 0 0 1 2 0z"/></svg>`;
-const COLOR_SVG = `<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2zm0 1a5 5 0 1 1 0 10A5 5 0 0 1 8 3z"/><circle cx="8" cy="8" r="2.5"/></svg>`;
-const MOVE_SVG = `<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M6.5 2h-5L1 2.5v11l.5.5H8v-1H2V3h4.29l.85.85.36.15H14v3h1V3.5l-.5-.5H7.71l-.85-.85L6.5 2z"/><path d="M12 8v2h-2v1h2v2h1v-2h2V10h-2V8h-1z"/></svg>`;
 const WARN_SVG = `<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M7.56 1h.88l6.54 12.26-.44.74H1.44L1 13.26 7.56 1zM8 2.28 2.28 13H13.7L8 2.28zM8.62 12v-1H7.38v1h1.24zM7.38 10V6h1.24v4H7.38z"/></svg>`;
 const SEARCH_SVG = `<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" class="muted"><path d="M15.25 14.19l-4.07-4.07a5.5 5.5 0 1 0-1.06 1.06l4.07 4.07 1.06-1.06zM6.5 11a4.5 4.5 0 1 1 0-9 4.5 4.5 0 0 1 0 9z"/></svg>`;
 
@@ -157,7 +149,7 @@ const BODY = `
 
 const SCRIPT = `
 const vscode = acquireVsCodeApi();
-const CHEVRON = ${JSON.stringify(CHEVRON_SVG)}, PLUS = ${JSON.stringify(PLUS_SVG.replace('width="16" height="16"', 'width="14" height="14"'))}, MOVE = ${JSON.stringify(MOVE_SVG)}, MORE = ${JSON.stringify(MORE_SVG)}, COLOR = ${JSON.stringify(COLOR_SVG)}, WARN = ${JSON.stringify(WARN_SVG)};
+const CHEVRON = ${JSON.stringify(CHEVRON_SVG)}, PLUS = ${JSON.stringify(PLUS_SVG.replace('width="16" height="16"', 'width="14" height="14"'))}, MORE = ${JSON.stringify(MORE_SVG)}, WARN = ${JSON.stringify(WARN_SVG)};
 function esc(s) { return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
 /** Theme colour id to its webview CSS variable, e.g. terminal.ansiBlue → --vscode-terminal-ansiBlue. */
 function colorVar(id) { return "--vscode-" + id.replace(/\\./g, "-"); }
@@ -313,8 +305,6 @@ function rowHtml(s, detail) {
 		+ '<span class="title">' + esc(s.title) + (detail ? '<span class="detail muted">' + esc(detail) + '</span>' : "") + '</span>'
 		+ (s.color ? '<span class="cd" style="--gcolor: var(' + colorVar(s.color) + ')"></span>' : "")
 		+ (s.warn ? '<span class="rowwarn" title="' + esc(warnText(s.warn)) + '" aria-label="' + esc(warnText(s.warn)) + '">' + WARN + '</span>' : "")
-		+ '<span class="gmove" title="Move to group…" aria-label="Move to group">' + MOVE + '</span>'
-		+ '<span class="gcolor" title="Set tab color…" aria-label="Set tab color">' + COLOR + '</span>'
 		+ '<span class="time muted">' + ago(s.time) + '</span></button>';
 }
 // A named group: its own colour, a drop target for sessions, and a drag handle for reordering.
@@ -410,18 +400,6 @@ list.addEventListener("click", e => {
 	const warn = e.target.closest(".rowwarn");
 	if (warn) {
 		vscode.postMessage({ type: "details", file: warn.closest(".item").dataset.file });
-		return;
-	}
-	const color = e.target.closest(".gcolor");
-	if (color) {
-		const item = color.closest(".item");
-		if (item) vscode.postMessage({ type: "color", id: item.dataset.id });
-		return;
-	}
-	const move = e.target.closest(".gmove");
-	if (move) {
-		const item = move.closest(".item");
-		if (item) vscode.postMessage({ type: "move", id: item.dataset.id });
 		return;
 	}
 	const el = e.target.closest(".item");
@@ -603,12 +581,8 @@ export class OmpViewProvider implements vscode.WebviewViewProvider, vscode.Dispo
 		private readonly groups: SessionGroups,
 		/** `cwd`: set when started from a folder group's header. */
 		private readonly onNew: (cwd?: string) => void,
-		/** Asks which group the session joins, from the row's move button. */
-		private readonly onMove: (id: string) => void,
 		/** Rename, colour, or delete a group, from its header's actions button. */
 		private readonly onGroupActions: (id: string) => void,
-		/** Opens the session colour picker, from the row's colour button. */
-		private readonly onColorSession: (id: string) => void,
 		private readonly memory: Pick<MemoryMonitor, "of" | "onDidChange" | "refresh">,
 		/** Opens the session's details, from the row's warning icon. */
 		private readonly onDetails: (file: string) => void,
@@ -651,8 +625,6 @@ export class OmpViewProvider implements vscode.WebviewViewProvider, vscode.Dispo
 			} else if (m?.type === "new") this.onNew(typeof m.cwd === "string" ? m.cwd : undefined);
 			else if (m?.type === "open" && typeof m.file === "string") this.open(m.file);
 			else if (m?.type === "details" && typeof m.file === "string") this.onDetails(m.file);
-			else if (m?.type === "move" && typeof m.id === "string") this.onMove(m.id);
-			else if (m?.type === "color" && typeof m.id === "string") this.onColorSession(m.id);
 			else if (m?.type === "group-actions" && typeof m.group === "string") this.onGroupActions(m.group);
 			else if (m?.type === "group-order" && typeof m.group === "string" && Array.isArray(m.ids)) this.groups.reorderInGroup(m.group, m.ids.filter((id: unknown) => typeof id === "string"));
 			else if (m?.type === "session-group" && typeof m.id === "string" && typeof m.group === "string") this.groups.assign(m.id, m.group);

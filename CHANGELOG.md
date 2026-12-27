@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.1
+
+- Restarting a session, also after a trim, keeps its tab where it was: the same position in the same editor group, locked or not. No group closes, opens or changes its size, the tabs that were showing show again, and the keyboard stays where it is. In the terminal panel the session stays between the same neighbours.
+- After a window reload, a VS Code restart or a crash, sessions return to the editor groups and tab positions they had, pinned tabs included. They used to open together in new groups beside the empty ones VS Code had kept.
+- Fix: once any editor group had closed, a session could open outside its session group's editor group, or in a new one, because groups were remembered by a column number that had changed. `omp.terminalTabGroup: last` no longer follows the keyboard to a group that holds only files.
+- Fix: restarting the extension host, as an extension update does, forgot sessions that were still waiting to be restored.
+- The folder and colour buttons that appeared on a session row under the mouse or the keyboard are gone, so nothing in a row moves. **Move Session to Group...** and **Set Session Color...** are on its context menu.
+
 ## 0.2.0
 
 - Session details: **Details...** on a row's context menu shows a session's memory, file size, context, length and compactions, and what each cleanup would leave. Buttons beside them restart omp, trim the session file and compact the context, or do all three, with progress and **Cancel**. A trim removes history that the last compaction already summarized, is checked by the installed omp before it replaces the file, and keeps the original in `<agentDir>/session-backups/` until you delete it.

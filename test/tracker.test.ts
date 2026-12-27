@@ -10,13 +10,14 @@ import { anyHeld, leaseHeld } from "../src/lease";
 import type { SessionIndex, SessionInfo } from "../src/sessions";
 import { SessionGroups } from "../src/sessionGroups";
 import { type LaunchOptions, orphanedOmp, TerminalTracker } from "../src/tracker";
+import type { EditorArea } from "./editorArea";
 
 /** State and controls the VS Code stub in `setup.ts` exposes. */
 interface StubTesting {
 	values: Map<string, unknown>;
 	updates: { key: string; value: unknown; target: number | undefined }[];
 	commands: string[];
-	tabGroups: { all: Array<{ viewColumn: number }>; activeTabGroup: { viewColumn: number } };
+	area: EditorArea;
 	terminals: unknown[];
 	created: unknown[];
 	configurationChanged: (section: string) => void;
@@ -26,7 +27,6 @@ interface StubTesting {
 const stubModule = vscode as unknown as { __testing: StubTesting };
 const testing = stubModule.__testing;
 const workspace = vscode.workspace as unknown as { workspaceFile?: unknown; workspaceFolders?: unknown[] };
-const stubWindow = vscode.window as unknown as { activeTerminal?: vscode.Terminal };
 const TITLE_KEY = "terminal.integrated.tabs.title";
 const SAVED_TITLE_KEY = "omp.terminalSessionTitle.previousWorkspaceTitle";
 const SAVED_DESCRIPTION_KEY = "omp.terminalTabDescription.previousWorkspaceDescription";
@@ -562,8 +562,6 @@ test("a new session gets its own locked editor group by default", async () => {
 
 test("the last group mode reuses the group of the previous session", async () => {
 	testing.values.set("omp.terminalTabGroup", "last");
-	testing.tabGroups.activeTabGroup = { viewColumn: 5 };
-	testing.tabGroups.all = [{ viewColumn: 5 }];
 	const { t } = titleTracker();
 	Object.assign(t, { watchForReport: () => {} });
 	await t.launch({});
@@ -572,17 +570,18 @@ test("the last group mode reuses the group of the previous session", async () =>
 	await t.launch({});
 	assert.deepEqual(testing.commands, ["workbench.action.lockEditorGroup"], "no second group is opened");
 	const options = testing.terminals.at(-1) as { location: { viewColumn: number } };
-	assert.equal(options.location.viewColumn, 5);
+	assert.equal(options.location.viewColumn, 2);
+	assert.deepEqual(testing.area.picture(), ["", "L omp *omp"]);
 });
 
 test("the last group mode opens a new locked group when the previous one is gone", async () => {
 	testing.values.set("omp.terminalTabGroup", "last");
-	testing.tabGroups.activeTabGroup = { viewColumn: 5 };
 	const { t } = titleTracker();
 	Object.assign(t, { watchForReport: () => {} });
 	await t.launch({});
 	testing.commands.length = 0;
-	testing.tabGroups.all = [];
+	(testing.created.at(-1) as vscode.Terminal).dispose();
+	assert.equal(testing.area.groups.length, 1, "it closed with its only tab");
 	await t.launch({});
 	assert.deepEqual(testing.commands, ["workbench.action.newGroupRight", "workbench.action.lockEditorGroup"]);
 });
@@ -611,23 +610,26 @@ test("the collapse mode reaches omp only when a shortening is chosen", async () 
 
 test("a session moved to another editor group becomes the last one", async () => {
 	testing.values.set("omp.terminalTabGroup", "last");
-	testing.tabGroups.activeTabGroup = { viewColumn: 1 };
-	testing.tabGroups.all = [{ viewColumn: 1 }];
 	const { t } = titleTracker();
 	Object.assign(t, { watchForReport: () => {} });
 	await t.launch({});
 	const terminal = testing.created.at(-1) as vscode.Terminal;
 
-	// The user drags it to group 4, which then holds the keyboard.
-	testing.tabGroups.activeTabGroup = { viewColumn: 4 };
-	testing.tabGroups.all = [{ viewColumn: 1 }, { viewColumn: 4 }];
-	stubWindow.activeTerminal = terminal;
+	// The user drags it to group 3, which then holds the keyboard, and goes on in a file in group 1.
+	const { area } = testing;
+	const target = area.addGroup();
+	const tab = area.tabOf(terminal)!;
+	area.openTab(target, tab.input, () => tab.label, true, { terminal: tab.terminal });
+	area.closeTab(tab);
+	area.active = area.groups[0];
+	area.openTab(area.groups[0], undefined, () => "file", true);
 	(t as unknown as { noteFocusedGroup(): void }).noteFocusedGroup();
 
 	testing.commands.length = 0;
 	await t.launch({});
 	const options = testing.terminals.at(-1) as { location: { viewColumn: number } };
-	assert.equal(options.location.viewColumn, 4, "the next session follows the moved one");
+	assert.equal(options.location.viewColumn, 2, "the next session follows the moved one, whose old group closed");
+	assert.deepEqual(area.picture(), ["*file", "L omp *omp"]);
 });
 
 test("keeps a heartbeat for launched sessions and clears it on a clean shutdown", () => {
@@ -687,7 +689,7 @@ test("sessions of one group share a locked editor group, and the group colour ti
 	testing.values.set("omp.terminalTabsPerGroup", true);
 	const t = new TerminalTracker(ctx, "hook.ts", index, async () => false, groups);
 	Object.assign(t, { watchForReport: () => {} });
-	// The first launch opens its own locked group; VS Code then reports column 1 as the active one.
+	// The first launch opens its own locked group.
 	await t.launch({ sessionFile: OLD });
 	assert.deepEqual(testing.commands, ["workbench.action.newGroupRight", "workbench.action.lockEditorGroup"]);
 	const color = (testing.terminals.at(-1) as { color?: vscode.ThemeColor }).color;
@@ -695,26 +697,25 @@ test("sessions of one group share a locked editor group, and the group colour ti
 	assert.equal(color.id, group.color, "the tab takes the group colour");
 
 	testing.commands.length = 0;
-	testing.tabGroups.all = [{ viewColumn: 1 }];
 	await t.launch({ sessionFile: NEW });
 	assert.deepEqual(testing.commands, ["workbench.action.lockEditorGroup"], "the second session reuses the group");
-	assert.equal((testing.terminals.at(-1) as { location: { viewColumn: number } }).location.viewColumn, 1, "the column the first session landed in");
+	assert.equal((testing.terminals.at(-1) as { location: { viewColumn: number } }).location.viewColumn, 2, "the column the first session landed in");
 });
 
 /** A tracker with one open session, run by a real process that exits when its terminal closes. */
 async function openSession(key = "key-r") {
-	const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+	const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 20_000)"], { stdio: "ignore" });
 	await once(child, "spawn");
 	const { t, memento } = titleTracker();
 	const launched: LaunchOptions[] = [];
 	/** The sessions a restarted window would restore, as last saved. */
 	const saved = () => JSON.stringify([...memento.values()]);
-	const inner = t as unknown as { track(terminal: vscode.Terminal, key: string, cwd: string): { sessionFile?: string; pid?: number; reported?: boolean }; launch: unknown; openSessions: typeof t.openSessions };
-	inner.launch = async (opts: LaunchOptions) => {
+	const inner = t as unknown as { track(terminal: vscode.Terminal, key: string, cwd: string): { sessionFile?: string; pid?: number; reported?: boolean }; launchNow: unknown; openSessions: typeof t.openSessions };
+	inner.launchNow = async (opts: LaunchOptions) => {
 		launched.push(opts);
 		return { processId: Promise.resolve(1) };
 	};
-	const terminal = { name: "r", dispose: () => child.kill("SIGKILL") } as unknown as vscode.Terminal;
+	const terminal = { name: "r", show() {}, dispose: () => child.kill("SIGKILL") } as unknown as vscode.Terminal;
 	Object.assign(inner.track(terminal, key, "/work"), { sessionFile: NEW, pid: child.pid, reported: true });
 	return { t, child, launched, saved };
 }

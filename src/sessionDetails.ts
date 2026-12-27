@@ -263,7 +263,11 @@ export class SessionDetails implements vscode.Disposable {
 			open.panel.reveal();
 			return;
 		}
-		const panel = vscode.window.createWebviewPanel("omp.sessionDetails", `Details: ${info.title}`, vscode.ViewColumn.Active, { enableScripts: true });
+		const panel = vscode.window.createWebviewPanel("omp.sessionDetails", `Details: ${info.title}`, vscode.ViewColumn.Active, {
+			enableScripts: true,
+			// A session restarted beside it hides this tab for a moment, which would load the page anew.
+			retainContextWhenHidden: true,
+		});
 		const view = new DetailsView(panel, info.id, file, this.services, this.shared, () => this.post());
 		this.views.set(info.id, view);
 		panel.onDidDispose(() => {

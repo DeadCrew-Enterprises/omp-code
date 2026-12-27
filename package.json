@@ -2,7 +2,7 @@
   "name": "omp-code",
   "displayName": "OMP Code",
   "description": "Oh My Pi sidebar: usage limits, session history, one-click resume, and terminal restore across VS Code restarts.",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "publisher": "DeadCrewEnterprises",
   "license": "MIT",
   "repository": {

@@ -144,9 +144,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		usage,
 		groups,
 		(cwd) => void (cwd ? tracker.open({ cwd }) : newSession()),
-		(id) => void assignToGroup({ id }),
 		(id) => void groupActions(id),
-		(id) => void chooseSessionColor(id),
 		memory,
 		(file) => details.show(file),
 	);
@@ -168,7 +166,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		return vscode.window.showQuickPick(items, { placeHolder });
 	};
 
-	/** The session colour picker; the row's colour button and the context menu share it. */
+	/** The session colour picker; from the context menu. */
 	const chooseSessionColor = async (id: string | undefined) => {
 		if (!id) return;
 		const group = groups.groupOf(id);
