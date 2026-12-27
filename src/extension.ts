@@ -1,14 +1,19 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { normPath } from "./config";
+import { normPath, terminalMapDir } from "./config";
 import { SESSION_BADGES, SessionDecorations } from "./decorations";
 import { FocusRequestHandler } from "./focusRequests";
+import { HookClient } from "./hookClient";
 import { LaunchRequestHandler } from "./launchRequests";
-import { leaseHeld } from "./lease";
+import { leaseHeld, sessionFree } from "./lease";
+import { SessionMaintenance } from "./maintenance";
+import { MemoryMonitor } from "./memory";
+import { SessionDetails } from "./sessionDetails";
 import { colorLabel, GROUP_COLORS, SESSION_COLORS, SessionGroups } from "./sessionGroups";
 import { SessionIndex, type SessionInfo } from "./sessions";
 import { systemNotify } from "./systemNotify";
 import { type SessionState, type StateChange, TerminalTracker } from "./tracker";
+import { Trimmer } from "./trimmer";
 import { UsageService } from "./usage";
 import { UsageMonitor } from "./usageMonitor";
 import { OmpViewProvider, workspaceSessions } from "./views";
@@ -128,7 +133,23 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		else void vscode.window.showInformationMessage("No omp session needs input.");
 	};
 
-	const view = new OmpViewProvider(index, tracker, usage, groups, (cwd) => void (cwd ? tracker.open({ cwd }) : newSession()), (id) => void assignToGroup({ id }), (id) => void groupActions(id), (id) => void chooseSessionColor(id));
+	const memory: MemoryMonitor = new MemoryMonitor(() => tracker.openSessions(), () => view.visible || details.visible);
+	const hook = new HookClient(terminalMapDir);
+	const trimmer = new Trimmer(context.asAbsolutePath("out/hook/session-trim.js"));
+	const maintenance = new SessionMaintenance(tracker, hook, trimmer, sessionFree);
+	const details = new SessionDetails({ index, tracker, memory, maintenance, hook, trimmer, isFree: sessionFree });
+	const view = new OmpViewProvider(
+		index,
+		tracker,
+		usage,
+		groups,
+		(cwd) => void (cwd ? tracker.open({ cwd }) : newSession()),
+		(id) => void assignToGroup({ id }),
+		(id) => void groupActions(id),
+		(id) => void chooseSessionColor(id),
+		memory,
+		(file) => details.show(file),
+	);
 
 	/**
 	 * The palette as quick pick items, preceded by a reset entry. The picked item comes back so
@@ -287,7 +308,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		index,
 		usage,
 		groups,
+		// Before the tracker: a cleanup must stop before the terminals it waits for go.
+		maintenance,
 		tracker,
+		memory,
+		details,
 		view,
 		new UsageMonitor(usage, context.globalState),
 		vscode.window.registerFileDecorationProvider(decorations),
@@ -333,6 +358,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 			const file = sessionFileOf(arg);
 			if (file) return vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(file));
 		}),
+		vscode.commands.registerCommand("omp.session.details", (arg?: SessionContext) => {
+			const file = sessionFileOf(arg);
+			if (file) details.show(file);
+		}),
 		vscode.commands.registerCommand("omp.group.assign", assignToGroup),
 		vscode.commands.registerCommand("omp.group.removeSession", (arg?: SessionContext) => {
 			const id = sessionIdOf(arg);
@@ -361,6 +390,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 				return;
 			}
 			const info = index.find(file);
+			if (tracker.isLocked(file) || (info && maintenance.task(info.id))) {
+				void vscode.window.showWarningMessage("This session is being cleaned up. It can be deleted once that is done.");
+				return;
+			}
 			if (info && (await leaseHeld([info.id]))) {
 				void vscode.window.showWarningMessage("An omp in another window or terminal is running this session. Close it before deleting the session.");
 				return;

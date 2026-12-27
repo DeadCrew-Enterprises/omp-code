@@ -700,3 +700,53 @@ test("sessions of one group share a locked editor group, and the group colour ti
 	assert.deepEqual(testing.commands, ["workbench.action.lockEditorGroup"], "the second session reuses the group");
 	assert.equal((testing.terminals.at(-1) as { location: { viewColumn: number } }).location.viewColumn, 1, "the column the first session landed in");
 });
+
+/** A tracker with one open session, run by a real process that exits when its terminal closes. */
+async function openSession(key = "key-r") {
+	const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+	await once(child, "spawn");
+	const { t, memento } = titleTracker();
+	const launched: LaunchOptions[] = [];
+	/** The sessions a restarted window would restore, as last saved. */
+	const saved = () => JSON.stringify([...memento.values()]);
+	const inner = t as unknown as { track(terminal: vscode.Terminal, key: string, cwd: string): { sessionFile?: string; pid?: number; reported?: boolean }; launch: unknown; openSessions: typeof t.openSessions };
+	inner.launch = async (opts: LaunchOptions) => {
+		launched.push(opts);
+		return { processId: Promise.resolve(1) };
+	};
+	const terminal = { name: "r", dispose: () => child.kill("SIGKILL") } as unknown as vscode.Terminal;
+	Object.assign(inner.track(terminal, key, "/work"), { sessionFile: NEW, pid: child.pid, reported: true });
+	return { t, child, launched, saved };
+}
+
+test("a restart waits for omp to exit, does its work while nothing can open the session, then resumes it", async () => {
+	const { t, child, launched, saved } = await openSession();
+	let seen: unknown;
+	let restorable = false;
+	await t.restart(NEW, async () => {
+		seen = { exited: child.exitCode !== null || child.signalCode !== null, locked: t.isLocked(NEW), open: t.openSessions().size, launched: launched.length };
+		restorable = saved().includes(JSON.stringify(NEW));
+		await t.open({ sessionFile: NEW });
+	});
+	assert.ok(restorable, "a window that dies during the work restores the session next time");
+	assert.deepEqual(seen, { exited: true, locked: true, open: 0, launched: 0 });
+	assert.deepEqual(launched.map((l) => [l.sessionFile, l.cwd]), [[NEW, "/work"]], "opening it meanwhile launched nothing");
+	assert.equal(t.isLocked(NEW), false);
+	t.dispose();
+});
+
+test("a restart whose work fails still resumes the session", async () => {
+	const { t, launched } = await openSession();
+	await assert.rejects(t.restart(NEW, async () => Promise.reject(new Error("no space"))), /no space/);
+	assert.equal(launched.length, 1);
+	t.dispose();
+});
+
+test("an omp started by hand in a shell is not restarted", async () => {
+	const { t, child, launched } = await openSession("pid-77");
+	await assert.rejects(t.restart(NEW), /by hand/);
+	assert.equal(child.exitCode, null);
+	assert.equal(launched.length, 0);
+	child.kill("SIGKILL");
+	t.dispose();
+});

@@ -2,7 +2,7 @@
   "name": "omp-code",
   "displayName": "OMP Code",
   "description": "Oh My Pi sidebar: usage limits, session history, one-click resume, and terminal restore across VS Code restarts.",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "publisher": "DeadCrewEnterprises",
   "license": "MIT",
   "repository": {
@@ -155,6 +155,11 @@
         "category": "OMP"
       },
       {
+        "command": "omp.session.details",
+        "title": "Details...",
+        "category": "OMP"
+      },
+      {
         "command": "omp.session.archive",
         "title": "Archive Session",
         "category": "OMP"
@@ -258,6 +263,11 @@
           "group": "6_archive@1"
         },
         {
+          "command": "omp.session.details",
+          "when": "webviewId == 'omp.main' && webviewSection == 'session'",
+          "group": "9_details@1"
+        },
+        {
           "command": "omp.group.openAll",
           "when": "webviewId == 'omp.main' && webviewSection == 'group'",
           "group": "0_sessions@1"
@@ -350,6 +360,10 @@
         },
         {
           "command": "omp.session.unarchive",
+          "when": "false"
+        },
+        {
+          "command": "omp.session.details",
           "when": "false"
         }
       ]
@@ -616,6 +630,18 @@
             ],
             "default": "date",
             "description": "How the session list is grouped."
+          },
+          "omp.sessions.warnMemoryMB": {
+            "type": "number",
+            "default": 700,
+            "minimum": 0,
+            "description": "Show a warning icon on an open session whose omp process uses more memory than this, in MB. A new omp takes about 220 MB before it does anything. 0 turns the warning off."
+          },
+          "omp.sessions.warnFileMB": {
+            "type": "number",
+            "default": 250,
+            "minimum": 0,
+            "description": "Show a warning icon on a session whose file is larger than this, in MB. 0 turns the warning off."
           }
         }
       },
@@ -662,7 +688,7 @@
     "compile": "tsc -p .",
     "watch": "tsc -watch -p .",
     "test": "tsc -p tsconfig.test.json && node --test --require ./out-test/test/setup.js \"out-test/test/*.test.js\"",
-    "build:hook": "bun build hook/vscode-session-restore.ts --target bun --format esm --external \"@oh-my-pi/*\" --outfile out/hook/vscode-session-restore.js",
+    "build:hook": "bun build hook/vscode-session-restore.ts hook/session-trim.ts --target bun --format esm --external \"@oh-my-pi/*\" --outdir out/hook",
     "vscode:prepublish": "npm run build:hook",
     "package": "vsce package --no-dependencies"
   },

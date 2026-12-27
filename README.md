@@ -9,7 +9,8 @@ A VS Code sidebar for [Oh My Pi](https://github.com/can1357/oh-my-pi) (`omp`), t
 - **Session groups.** Keep related sessions together under a name and colour: use a row's folder button, or drag it onto a group. A group's sessions open in one shared editor group and stay together in the list. Drag group headers to reorder them.
 - **Live status.** Each open session's dot says what it is doing: green and pulsing while it processes a prompt or runs a tool call, blue and pulsing while it waits on your answer or approval, orange and pulsing while it waits on subagents it spawned, and steady green when idle. Notifies you, in VS Code or through the OS, when a background session finishes or asks a question.
 - **Restore on startup.** Reopens the omp sessions that were open when VS Code closed, in the same tab order. Can ask first.
-- **Context menu.** Open in editor or panel, copy the session id or file path, reveal the session file, delete a closed session.
+- **Session details and cleanup.** See how much memory, disk and context a session uses, and compact, trim or restart it from the same place. A warning icon marks sessions that have grown too large.
+- **Context menu.** Open in editor or panel, copy the session id or file path, reveal the session file, delete a closed session, show its details.
 - **Launch requests.** Another program on the same machine, such as [omp-remote](https://github.com/MYSTRAVIL/omp-remote), can start omp in the window that has the project open, or in a new window.
 - **Focus requests.** Another program on the same machine, such as a dashboard of your sessions, can bring a session's terminal to the front: the window that runs it shows the terminal and raises itself.
 
@@ -47,6 +48,27 @@ Groups belong to the workspace, and each grouped session also remembers its grou
 Sessions in a group open in one editor group, so their terminals share a tab strip; `omp.terminalTabsPerGroup` turns that off. Drag a session within its group to reorder it, and drag group headers to reorder the groups themselves; groups are listed above Open. The group keeps its order and membership across VS Code restarts.
 
 A session's row shows the colour of its group, or its own colour from **Set Tab Color...** (the row's colour button, or the context menu). Both colour pickers start with **No colour**: it clears a group's colour, or a session's own colour, after which the group's applies again. Editor tabs ignore a terminal's colour option, so the extension colours them through VS Code's file decorations: the tab text takes the group's colour, and a session with a colour of its own shows it as a square badge after the name. The badge is an emoji square because VS Code gives a tab a single decoration colour, which would otherwise tint the text too, so a session's colour is one of the five with a square badge: red, green, yellow, blue, or purple. Group colours still use the full palette, because they tint the text. Colour markers in the sidebar are squares as well, so they do not read as the round session-state dot. Colours change on open tabs at once.
+
+## Session details
+
+**Details...** at the bottom of a row's context menu opens a tab with the session's size and what each cleanup would leave. A row whose omp uses too much memory, or whose file has grown too large, shows a warning icon that opens the same tab, where the field over its limit has the icon too.
+
+| Field | Action | What it does |
+| --- | --- | --- |
+| Memory | **Restart** | Closes omp and resumes the session in the same place. omp does not give back memory it once used, so a restart is what frees it. |
+| Session file | **Trim** | Removes history that the last compaction already summarized. omp only ever appends to a session file, so everything from before a compaction stays in it, and resuming loads it again. An open session is closed, trimmed and resumed. |
+| Context | **Compact** | Has omp write a handoff at low thinking, then puts the thinking level back. omp allows a handoff 16,384 output tokens, thinking included, and at a high level the thinking can use them up. If the handoff fails, omp archives the history as images (`snapcompact`), and if that fails too it writes a plain summary (`soft`). |
+| Trim backups | **Delete backup...** | Frees the disk space a trim saved. |
+
+**Clean up everything** compacts, trims and restarts. A progress bar shows the current step, and **Cancel** works until the trimmed file takes the original's place; the session then opens again untrimmed. Closing the tab does not stop a cleanup.
+
+A trim keeps your prompts, the last compaction and all after it, the todo list and the session's settings. The installed omp then loads the original and the trimmed copy, and the copy is used only if omp rebuilds the same state from both. The original moves to `<agentDir>/session-backups/`, so **a trim frees disk space only once you delete the backup**.
+
+Actions wait until the agent is idle. They are off for a session that runs in an omp outside the window, and a session omp was started for by hand in a shell can be compacted but not restarted. A session opened by an older version of this extension has to be restarted once before its context can be shown.
+
+**All sessions**, at the bottom of the tab, has the total of all trim backups, and the images and attachments that no session refers to any more, which `omp gc` finds and deletes. omp does not look into trim backups, so it can delete images that only a backup still refers to.
+
+Memory is measured with `footprint` on macOS, from `/proc` on Linux and with PowerShell on Windows. The sizes after a cleanup are estimates, except for the session file's.
 
 ## Launch requests
 
@@ -200,6 +222,8 @@ On macOS, use `Cmd` instead of `Ctrl`.
 | `omp.sessions.showEmpty` | `false` | List sessions that have no prompt yet. |
 | `omp.sessions.sortBy` | `modified` | Sort newest first by `modified` or `created`. |
 | `omp.sessions.groupBy` | `date` | Group the list by `date`, by `folder`, or not at all (`none`). Open sessions always come first. Archived sessions are split the same way inside **Archived**. In a workspace with several root folders, every row names its root. |
+| `omp.sessions.warnMemoryMB` | `700` | Show a warning icon on an open session whose omp uses more memory than this, in MB. A new omp takes about 220 MB before it does anything. `0` turns the warning off. |
+| `omp.sessions.warnFileMB` | `250` | Show a warning icon on a session whose file is larger than this, in MB. `0` turns the warning off. |
 
 ### Notifications
 

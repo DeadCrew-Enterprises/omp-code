@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0
+
+- Session details: **Details...** on a row's context menu shows a session's memory, file size, context, length and compactions, and what each cleanup would leave. Buttons beside them restart omp, trim the session file and compact the context, or do all three, with progress and **Cancel**. A trim removes history that the last compaction already summarized, is checked by the installed omp before it replaces the file, and keeps the original in `<agentDir>/session-backups/` until you delete it.
+- Compacting from there does not fail when a handoff runs out of output tokens: the handoff is written at low thinking, and omp's other compaction methods take over if it still fails.
+- A warning icon marks sessions whose omp uses more than `omp.sessions.warnMemoryMB` (700) or whose file is larger than `omp.sessions.warnFileMB` (250), and opens their details.
+
 ## 0.1.2
 
 - Published by DeadCrew Enterprises: the extension id is now `DeadCrewEnterprises.omp-code` (was `crioux.omp-code`). Uninstall the old id if you installed it.

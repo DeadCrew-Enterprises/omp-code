@@ -21,6 +21,7 @@ import {
 	type TerminalIdentity,
 	startSessionCore,
 } from "@mystravil/omp-session-core";
+import { type RequestApi, type RequestContext, RequestServer } from "./requests";
 
 const MAP_DIRNAME = "vscode-terminals";
 const EXIT_TAIL_BYTES = 64 * 1024;
@@ -99,10 +100,10 @@ export function abbreviateTitle(title: string): string {
 interface TitleUi {
 	setTitle?(title: string): void;
 }
-interface TitleContext {
+interface TitleContext extends RequestContext {
 	ui?: TitleUi;
 }
-type TitleApi = OmpExtensionApi & { getSessionName?(): string | undefined };
+type TitleApi = OmpExtensionApi & RequestApi & { getSessionName?(): string | undefined };
 
 /** idle: waiting for a prompt. working: the agent loop runs. waiting: blocked on the user's answer, a tool approval or a plan review. subagents: busy on a `task` tool, so the agent waits on subagents it spawned. */
 export type SessionState = "idle" | "working" | "waiting" | "subagents";
@@ -286,6 +287,19 @@ export default function (pi: TitleApi): void {
 		}
 		if (heartbeatExpired(mtimeMs, Date.now(), since)) process.exit(0);
 	};
+	// The session details in VS Code ask for the context size and for a compaction.
+	const requests = new RequestServer(
+		pi,
+		() => titleContext,
+		() => {
+			const state = core.state();
+			return !!state && stateOf(state) === "idle";
+		},
+	);
+	const answerRequests = (): void => {
+		const target = targetOf(core.state());
+		if (target) requests.poll(target.file.slice(0, -".json".length));
+	};
 	// omp loads extensions concurrently and starts the session in those already loaded. When
 	// another extension's copy of the core publishes the first state before this file
 	// subscribes, this file's own session_start, which omp still sends it, writes that state.
@@ -301,6 +315,7 @@ export default function (pi: TitleApi): void {
 				const since = awakeSince();
 				safely(applyTitle);
 				safely(() => exitWithWindow(since));
+				safely(answerRequests);
 			}, BARE_TITLE_MS);
 		}
 	});
@@ -320,7 +335,10 @@ export default function (pi: TitleApi): void {
 	// A new agent run or session starts without the old tasks, whatever their results did.
 	const dropTasks = (): void => void subagentTasks.clear();
 	pi.on("agent_end", dropTasks);
-	pi.on("session_switch", dropTasks);
+	pi.on("session_switch", (_event: unknown, ctx: TitleContext) => {
+		dropTasks();
+		titleContext = ctx;
+	});
 	pi.on("session_clear", dropTasks);
 	pi.on("session_branch", dropTasks);
 

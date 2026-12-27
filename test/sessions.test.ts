@@ -109,12 +109,21 @@ test("SessionIndex follows adds, edits, and deletes, ignoring subagent transcrip
 			["A renamed", "B"],
 		);
 
+		// A trim swaps in a smaller file that keeps its time.
+		const { atime, mtime } = fs.statSync(a);
+		change = nextChange(index);
+		fs.writeFileSync(`${a}.tmp`, sessionLines({ title: "A cut" }));
+		fs.utimesSync(`${a}.tmp`, atime, mtime);
+		fs.renameSync(`${a}.tmp`, a);
+		await change;
+		assert.deepEqual([index.find(a)?.title, index.find(a)?.size], ["A cut", fs.statSync(a).size]);
+
 		change = nextChange(index);
 		fs.rmSync(b);
 		await change;
 		assert.deepEqual(
 			index.list().map((s) => s.title),
-			["A renamed"],
+			["A cut"],
 		);
 		assert.equal(index.find(b), undefined);
 	} finally {

@@ -12,8 +12,11 @@ import { OmpViewProvider } from "../src/views";
 const testing = (vscode as unknown as { __testing: { reset: () => void } }).__testing;
 afterEach(() => testing.reset());
 
+/** No session's memory is known. */
+const noMemory = { of: () => undefined, refresh: async () => {}, onDidChange: new vscode.EventEmitter<void>().event };
+
 /** The session list a provider posts for `sessions`, with `archived` session ids archived. */
-async function postedItems(sessions: { id: string; cwd: string }[], archived: string[] = []) {
+async function postedItems(sessions: { id: string; cwd: string; size?: number }[], archived: string[] = []) {
 	const list = sessions.map((s) => ({ ...s, file: path.join(s.cwd, `${s.id}.jsonl`), title: s.id, empty: false, created: 1, modified: 1 }));
 	const index = { ensure: async () => {}, list: () => list, onDidChange: new vscode.EventEmitter<void>().event } as unknown as SessionIndex;
 	const tracker = { openSessions: () => new Map(), onDidChange: new vscode.EventEmitter<void>().event } as unknown as TerminalTracker;
@@ -24,7 +27,7 @@ async function postedItems(sessions: { id: string; cwd: string }[], archived: st
 		workspaceState: { get: (key: string) => store.get(key), update: async (key: string, value: unknown) => void store.set(key, value) },
 	} as unknown as vscode.ExtensionContext);
 	for (const id of archived) groups.archive(id);
-	const provider = new OmpViewProvider(index, tracker, usage, groups, () => {}, () => {}, () => {}, () => {});
+	const provider = new OmpViewProvider(index, tracker, usage, groups, () => {}, () => {}, () => {}, () => {}, noMemory, () => {});
 	const posted: { type?: string; items?: { id: string; detail: string; archived?: boolean }[] }[] = [];
 	let receive: ((m: unknown) => void) | undefined;
 	const view = {
@@ -50,6 +53,12 @@ async function postedItems(sessions: { id: string; cwd: string }[], archived: st
 		provider.dispose();
 	}
 }
+
+test("a row warns about a large session file without its size, which changes all the time", async () => {
+	const items = (await postedItems([{ id: "a", cwd: "/w", size: 251 * 1024 * 1024 }, { id: "b", cwd: "/w", size: 5 }])) as { id: string; warn?: string[] }[];
+	assert.deepEqual(items.map((s) => [s.id, s.warn]), [["a", ["file"]], ["b", undefined]]);
+	assert.ok(!JSON.stringify(items).includes(String(251 * 1024 * 1024)));
+});
 
 const root = (fsPath: string, index: number) => ({ uri: vscode.Uri.file(fsPath), name: path.basename(fsPath), index });
 
@@ -84,7 +93,7 @@ test("a reloaded webview gets the session list again even when no session change
 			update: async (key: string, value: unknown) => void (value === undefined ? store.delete(key) : store.set(key, value)),
 		},
 	} as unknown as vscode.ExtensionContext);
-	const provider = new OmpViewProvider(index, tracker, usage, groups, () => {}, () => {}, () => {}, () => {});
+	const provider = new OmpViewProvider(index, tracker, usage, groups, () => {}, () => {}, () => {}, () => {}, noMemory, () => {});
 	const posted: { type?: string }[] = [];
 	let receive: ((m: unknown) => void) | undefined;
 	let visibility: (() => void) | undefined;

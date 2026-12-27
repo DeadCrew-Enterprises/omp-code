@@ -105,6 +105,7 @@ const stub = {
 	window: {
 		createOutputChannel: () => ({ info() {}, warn() {}, dispose() {} }),
 		showWarningMessage: async (): Promise<string | undefined> => undefined,
+		showInformationMessage: async (): Promise<string | undefined> => undefined,
 		createTerminal: (options: unknown) => {
 			const terminal = { creationOptions: options, processId: Promise.resolve(0), show() {} };
 			terminals.push(options);

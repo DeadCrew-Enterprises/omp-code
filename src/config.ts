@@ -16,6 +16,11 @@ export function agentDir(): string {
 	return configured ? expandHome(configured) : path.join(os.homedir(), ".omp", "agent");
 }
 
+/** The environment for an omp run outside a terminal: it must look in the same agent directory. */
+export function ompEnv(): NodeJS.ProcessEnv {
+	return setting("agentDir") ? { ...process.env, PI_CODING_AGENT_DIR: agentDir() } : process.env;
+}
+
 export function sessionsDir(): string {
 	return path.join(agentDir(), "sessions");
 }

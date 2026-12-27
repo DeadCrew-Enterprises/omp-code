@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import * as vscode from "vscode";
 import { agentDir, normPath, ompExecutable, terminalMapDir } from "./config";
+import { CANCEL_SUFFIX, REPLY_SUFFIX, REQUEST_SUFFIX } from "./hookProtocol";
 import type { SessionGroups } from "./sessionGroups";
 import { leaseHeld } from "./lease";
 import type { SessionIndex } from "./sessions";
@@ -47,6 +48,9 @@ const REAP_EVERY_BEATS = 5;
 /** How long an orphan gets to exit on SIGTERM, then on SIGKILL. */
 const REAP_TERM_MS = 2000;
 const REAP_KILL_MS = 3000;
+/** How long an omp gets to save its session and exit once its terminal closes, then on SIGTERM. */
+const RESTART_CLOSE_MS = 10_000;
+const RESTART_TERM_MS = 5000;
 /** Commands that give a session its own editor group, or let the last one be shared. */
 const NEW_GROUP = "workbench.action.newGroupRight";
 const LOCK_GROUP = "workbench.action.lockEditorGroup";
@@ -138,6 +142,12 @@ export interface OpenSession {
 	state?: SessionState;
 	/** Launched and not yet reported by omp, which can take several seconds to boot. */
 	launching: boolean;
+	/** Names the terminal's files in the map directory. */
+	key: string;
+	/** The omp process, once it reported. */
+	pid?: number;
+	/** Started by hand in a shell terminal: closing the terminal would end the shell too. */
+	byHand: boolean;
 }
 
 export interface StateChange {
@@ -169,7 +179,7 @@ function fileExists(file: string): boolean {
 	}
 }
 
-function pidAlive(pid: number): boolean {
+export function pidAlive(pid: number): boolean {
 	try {
 		process.kill(pid, 0);
 		return true;
@@ -295,6 +305,14 @@ export class TerminalTracker implements vscode.Disposable {
 	 * restores these. save() keeps them, so a held session is never forgotten.
 	 */
 	private held: SavedSession[] = [];
+	/**
+	 * Sessions closed to be worked on, which open again afterwards. save() keeps them, so a window
+	 * that dies in between still restores them.
+	 */
+	private restarting: SavedSession[] = [];
+	/** Session files (normalized) being worked on while closed: nothing may open them. */
+	private readonly locked = new Set<string>();
+	private disposed = false;
 	private reaping = false;
 	/** A reap ended some omp since the held sessions were last tried. */
 	private heldFreed = false;
@@ -563,7 +581,10 @@ export class TerminalTracker implements vscode.Disposable {
 	openSessions(): Map<string, OpenSession> {
 		const out = new Map<string, OpenSession>();
 		for (const t of this.tracked) {
-			if (t.sessionFile) out.set(normPath(t.sessionFile), { terminal: t.terminal, state: t.state, launching: !t.reported && !t.stalled });
+			if (!t.sessionFile) continue;
+			const session: OpenSession = { terminal: t.terminal, state: t.state, launching: !t.reported && !t.stalled, key: t.key, byHand: t.key.startsWith(ADOPTED_PREFIX) };
+			if (t.pid !== undefined) session.pid = t.pid;
+			out.set(normPath(t.sessionFile), session);
 		}
 		return out;
 	}
@@ -596,7 +617,7 @@ export class TerminalTracker implements vscode.Disposable {
 	 */
 	async openAll(sessions: readonly { sessionFile: string; cwd?: string }[]): Promise<void> {
 		for (const s of sessions) {
-			if (this.running(s.sessionFile) || !(await this.confirmResume(s.sessionFile))) continue;
+			if (this.isLocked(s.sessionFile) || this.running(s.sessionFile) || !(await this.confirmResume(s.sessionFile))) continue;
 			const terminal = await this.launch({ sessionFile: s.sessionFile, cwd: s.cwd });
 			const spawned = await Promise.race([terminal.processId.then(() => true), sleep(SPAWN_WAIT_MS).then(() => false)]);
 			if (!spawned) this.log.warn(`No process ${SPAWN_WAIT_MS}ms after opening ${s.sessionFile}; opening the next session`);
@@ -610,7 +631,83 @@ export class TerminalTracker implements vscode.Disposable {
 		return !!open;
 	}
 
+	/** Whether the session is closed for a restart or a trim, and must not be opened or deleted. */
+	isLocked(sessionFile: string): boolean {
+		return this.locked.has(normPath(sessionFile));
+	}
+
+	/** Keeps the session from being opened here while `work` runs on its file. */
+	async withLock<T>(sessionFile: string, work: () => Promise<T>): Promise<T> {
+		const key = normPath(sessionFile);
+		if (this.locked.has(key)) throw new Error("This session is already being worked on.");
+		this.locked.add(key);
+		try {
+			return await work();
+		} finally {
+			this.locked.delete(key);
+		}
+	}
+
+	/**
+	 * Closes the terminal running `sessionFile`, does `work` once its omp has exited, and resumes the
+	 * session where it was: also when `work` fails, whose error it then throws.
+	 */
+	async restart(sessionFile: string, work?: () => Promise<void>, onReopen?: () => void): Promise<void> {
+		const entry = this.tracked.find((t) => t.sessionFile && normPath(t.sessionFile) === normPath(sessionFile));
+		if (!entry?.sessionFile) throw new Error("This session is not open in this window.");
+		if (entry.key.startsWith(ADOPTED_PREFIX)) throw new Error("This omp was started by hand in a shell terminal. Exit it there first.");
+		if (entry.pid === undefined) throw new Error("omp has not reported this session yet.");
+		const { pid } = entry;
+		const saved: SavedSession = { sessionFile: entry.sessionFile, cwd: entry.cwd };
+		// A terminal adopted after an extension host restart does not say where it was opened.
+		const location = this.inEditor.has(entry.terminal) ? "editor" : entry.launchedAt === undefined ? undefined : "panel";
+		let reopen = true;
+		await this.withLock(saved.sessionFile, async () => {
+			this.restarting.push(saved);
+			this.save();
+			entry.terminal.dispose();
+			if (!(await exited([pid], RESTART_CLOSE_MS))) {
+				this.log.warn(`[${entry.key.slice(0, 8)}] omp ${pid} did not exit with its terminal; ending it`);
+				try {
+					process.kill(pid, "SIGTERM");
+				} catch {
+					// Gone between the check and the kill.
+				}
+				if (!(await exited([pid], RESTART_TERM_MS))) {
+					// Opening it now would fork the conversation. The saved list still has it.
+					reopen = false;
+					throw new Error("omp did not exit, so the session was not reopened. Open it from the list once it has.");
+				}
+			}
+			clearTimeout(this.pendingClose.get(entry.terminal));
+			this.pendingClose.delete(entry.terminal);
+			if (this.tracked.includes(entry)) this.untrack(entry);
+			await work?.();
+		}).finally(async () => {
+			// A closing window restores the session next time instead.
+			if (this.disposed) return;
+			if (!reopen) {
+				this.restarting = this.restarting.filter((s) => s !== saved);
+				this.held.push(saved);
+				this.save();
+				return;
+			}
+			onReopen?.();
+			try {
+				const terminal = await this.launch({ sessionFile: saved.sessionFile, cwd: saved.cwd, location });
+				await Promise.race([terminal.processId, sleep(SPAWN_WAIT_MS)]);
+			} finally {
+				this.restarting = this.restarting.filter((s) => s !== saved);
+				this.save();
+			}
+		});
+	}
+
 	async open(opts: LaunchOptions): Promise<void> {
+		if (opts.sessionFile && this.isLocked(opts.sessionFile)) {
+			void vscode.window.showInformationMessage("This session is being cleaned up. It can be opened once that is done.");
+			return;
+		}
 		const existing = opts.sessionFile ? this.running(opts.sessionFile) : undefined;
 		if (!existing) {
 			if (!opts.sessionFile || (await this.confirmResume(opts.sessionFile))) await this.launch(opts);
@@ -804,7 +901,7 @@ export class TerminalTracker implements vscode.Disposable {
 		try {
 			for (const s of sessions) {
 				// A session may have been opened by hand while the "ask" prompt waited.
-				if (this.openSessions().has(normPath(s.sessionFile))) continue;
+				if (this.openSessions().has(normPath(s.sessionFile)) || this.isLocked(s.sessionFile)) continue;
 				// Another window may still run it: opening it here would fork the conversation.
 				const info = this.index.find(s.sessionFile);
 				if (info && (await this.isLeased([info.id, ...this.index.continuations(s.sessionFile).map((c) => c.id)]))) {
@@ -965,7 +1062,7 @@ export class TerminalTracker implements vscode.Disposable {
 			setTimeout(() => {
 				this.pendingClose.delete(terminal);
 				this.untrack(entry);
-				if (!this.tracked.length) this.closedLast.fire();
+				if (!this.tracked.length && !this.restarting.length) this.closedLast.fire();
 			}, CLOSE_GRACE_MS),
 		);
 	}
@@ -975,6 +1072,7 @@ export class TerminalTracker implements vscode.Disposable {
 		this.heartbeats.delete(entry.key);
 		fs.rmSync(path.join(terminalMapDir(), `${entry.key}${ALIVE_SUFFIX}`), { force: true });
 		fs.rmSync(path.join(terminalMapDir(), `${entry.key}.json`), { force: true });
+		for (const suffix of [REQUEST_SUFFIX, CANCEL_SUFFIX, REPLY_SUFFIX]) fs.rmSync(path.join(terminalMapDir(), `${entry.key}${suffix}`), { force: true });
 		this.save();
 		this.changed.fire();
 	}
@@ -983,9 +1081,9 @@ export class TerminalTracker implements vscode.Disposable {
 		if (this.restoring) return;
 		const list: SavedSession[] = [];
 		for (const t of this.tracked) if (t.sessionFile) list.push({ sessionFile: t.sessionFile, cwd: t.cwd });
-		// Sessions awaiting the restore prompt, or held by another omp, go after the open ones.
+		// Sessions awaiting the restore prompt, held by another omp, or restarting go after the open ones.
 		const saved = new Set(list.map((s) => normPath(s.sessionFile)));
-		for (const s of [...this.pendingRestore, ...this.held]) {
+		for (const s of [...this.pendingRestore, ...this.held, ...this.restarting]) {
 			if (saved.has(normPath(s.sessionFile))) continue;
 			saved.add(normPath(s.sessionFile));
 			list.push(s);
@@ -994,6 +1092,7 @@ export class TerminalTracker implements vscode.Disposable {
 	}
 
 	dispose(): void {
+		this.disposed = true;
 		// Pending removals are dropped on purpose: disposal means the window is going away.
 		if (this.heartTimer) clearInterval(this.heartTimer);
 		// The heartbeat is left to go stale: a window that comes back re-adopts the terminal and

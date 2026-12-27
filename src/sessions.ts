@@ -14,6 +14,8 @@ export interface SessionInfo {
 	empty: boolean;
 	created: number;
 	modified: number;
+	/** Bytes on disk, without the subagent transcripts beside it. */
+	size: number;
 	/**
 	 * Id of the session this file continues (header `continuationOf`, omp 18.13.2+): omp
 	 * moved the conversation here because another process held or rewrote the old file.
@@ -23,6 +25,7 @@ export interface SessionInfo {
 
 interface CacheEntry {
 	mtimeMs: number;
+	size: number;
 	info: SessionInfo | null;
 }
 
@@ -53,7 +56,7 @@ function oneLine(text: string, max = 120): string {
 }
 
 /** Title, header, and first prompt from a session file's head; null for foreign files. */
-export function parseSession(file: string, mtimeMs: number): SessionInfo | null {
+export function parseSession(file: string, mtimeMs: number, size = 0): SessionInfo | null {
 	const head = readHead(file);
 	let title = "";
 	let header: { id?: unknown; cwd?: unknown; timestamp?: unknown; title?: unknown; continuationOf?: unknown } | undefined;
@@ -88,6 +91,7 @@ export function parseSession(file: string, mtimeMs: number): SessionInfo | null 
 		empty: !title,
 		created: Number.isFinite(created) ? created : mtimeMs,
 		modified: mtimeMs,
+		size,
 		...(typeof header.continuationOf === "string" ? { continuationOf: header.continuationOf } : {}),
 	};
 }
@@ -185,22 +189,24 @@ export class SessionIndex implements vscode.Disposable {
 	private update(file: string): boolean {
 		const key = normPath(file);
 		let mtimeMs: number;
+		let size: number;
 		try {
 			const stat = fs.statSync(file);
 			if (!stat.isFile() || this.isAlias(file)) return this.cache.delete(key);
-			mtimeMs = stat.mtimeMs;
+			({ mtimeMs, size } = stat);
 		} catch {
 			return this.cache.delete(key);
 		}
 		const cached = this.cache.get(key);
-		if (cached?.mtimeMs === mtimeMs) return false;
+		// A trimmed session keeps its time but not its size.
+		if (cached?.mtimeMs === mtimeMs && cached.size === size) return false;
 		let info: SessionInfo | null = null;
 		try {
-			info = parseSession(file, mtimeMs);
+			info = parseSession(file, mtimeMs, size);
 		} catch {
 			// unreadable; retried on the next change
 		}
-		this.cache.set(key, { mtimeMs, info });
+		this.cache.set(key, { mtimeMs, size, info });
 		// A foreign file that stays foreign does not change what is listed.
 		return !!(info || cached?.info);
 	}
@@ -297,7 +303,8 @@ export class SessionIndex implements vscode.Disposable {
 		const cached = this.cache.get(normPath(file));
 		if (cached) return cached.info ?? undefined;
 		try {
-			return parseSession(file, fs.statSync(file).mtimeMs) ?? undefined;
+			const stat = fs.statSync(file);
+			return parseSession(file, stat.mtimeMs, stat.size) ?? undefined;
 		} catch {
 			return undefined;
 		}

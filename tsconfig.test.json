@@ -3,6 +3,7 @@
   "compilerOptions": {
     "outDir": "out-test",
     "rootDir": ".",
+    "lib": ["ES2023"],
     "sourceMap": false
   },
   "include": ["src", "hook", "test"]
