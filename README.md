@@ -8,6 +8,7 @@ A VS Code sidebar for [Oh My Pi](https://github.com/can1357/oh-my-pi) (`omp`), t
 - **Session history.** Lists your omp sessions for the current workspace, or all of them, grouped by date or folder. Groups collapse, and a folder group's `+` starts a new session there. Click a session to resume it in a terminal.
 - **Session groups.** Keep related sessions together under a name and colour: choose **Move Session to Group...** on a row's context menu, or drag it onto a group. A group's sessions open in one shared editor group and stay together in the list. Drag group headers to reorder them.
 - **Live status.** Each open session's dot says what it is doing: green and pulsing while it processes a prompt or runs a tool call, blue and pulsing while it waits on your answer or approval, orange and pulsing while it waits on subagents it spawned, and steady green when idle. Notifies you, in VS Code or through the OS, when a background session finishes or asks a question.
+- **Startup progress.** The sidebar shows queued sessions while their terminals open and agents start in parallel. Each starting row shows elapsed time and lets you cancel that terminal. Saved conversations stay in your history.
 - **Restore on startup.** Reopens the omp sessions that were open when VS Code closed, in the editor groups and tab positions they had. Can ask first.
 - **Session details and cleanup.** See how much memory, disk and context a session uses, and compact, trim or restart it from the same place. A warning icon marks sessions that have grown too large.
 - **Context menu.** Open in editor or panel, copy the session id or file path, reveal the session file, delete a closed session, show its details.
@@ -36,6 +37,10 @@ To get status and restore for omp started by hand in a VS Code shell terminal, c
 OMP sets the terminal title to its session name, prefixed with `π >`. VS Code shows a terminal's title only when `terminal.integrated.tabs.title` includes `${sequence}`, so `omp.terminalSessionTitle`, off by default, writes `${sequence}` to the workspace settings and gives newly launched sessions the OMP icon. The icon replaces the prefix, so those tabs show the bare session name. `omp.terminalTabDescription` (on by default) controls the working-folder subtitle, and `omp.terminalTitleCollapse` shortens unfocused tab titles (`none`, `ellipsis`, or `initials`); `omp.terminalTabGroup` picks the editor group a session opens in. Both templates cover every terminal in the workspace. Turning a setting off restores the workspace value it replaced, and a template you set yourself is never claimed. Terminals already running keep their old title until you restart them. With the session title off, add `${sequence}` to the template yourself to see titles.
 
 The `OMP` output channel logs each launch with timings: terminal created, process started, and omp's first report. Check it when a session is slow to open.
+
+### Copying terminal text
+
+Use `Cmd+C` on macOS or `Ctrl+Shift+C` on Windows and Linux to copy selected text from an OMP terminal. OMP Code recovers line breaks when the selection matches recent saved assistant output, including visible thinking and inline code. On macOS, `Cmd+Shift+C` copies the terminal rows as displayed. The terminal context menu offers **Copy Unwrapped** and the standard **Copy**. Inside omp, `/copy` lets you pick original messages and code blocks, and `/copy code` copies the latest code block.
 
 ## Session groups
 
@@ -189,6 +194,7 @@ On macOS, use `Cmd` instead of `Ctrl`.
 | `omp.newSessionCwd` | `workspaceRoot` | Where New Session starts: `workspaceRoot`, `activeFileFolder`, or `ask`. |
 | `omp.terminalLocation` | `editor` | Open sessions in the `editor` area or the `panel`. VS Code starts an editor terminal only once its tab is laid out, so it can appear a moment later than a panel one. |
 | `omp.terminalHyperlinks` | `false` | Let omp draw clickable OSC 8 hyperlinks. Off launches omp with `PI_NO_HYPERLINKS=1`, because VS Code's terminal keeps a marker every time a link without an `id` is redrawn, omp redraws such links every frame, and a long-running session builds up enough to freeze the window ([xterm.js#6303](https://github.com/xtermjs/xterm.js/issues/6303)). VS Code still links plain file paths and URLs in the output. |
+| `omp.copyLogicalSelection` | `true` | Recover original line breaks on terminal copy when the selection matches recent saved assistant output. |
 | `omp.terminalSessionTitle` | `false` | OMP icon and session title in terminal tabs, by writing `${sequence}` to the workspace's `terminal.integrated.tabs.title`. Turning it off restores the previous value. Applies to terminals launched while enabled. |
 | `omp.terminalTabDescription` | `true` | Working folder as the tab subtitle. Turning it off hides the subtitle for every terminal in the workspace; turning it back on restores the previous value. |
 | `omp.terminalTitleCollapse` | `none` | How an unfocused tab shortens its title: `none` keeps it full, `ellipsis` cuts it short, `initials` abbreviates it (`Test Session` becomes `TS`). The focused tab always shows the full title. Needs `omp.terminalSessionTitle`. |

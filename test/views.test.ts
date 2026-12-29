@@ -5,7 +5,7 @@ import { setImmediate as immediate } from "node:timers/promises";
 import * as vscode from "vscode";
 import type { SessionIndex } from "../src/sessions";
 import { SessionGroups } from "../src/sessionGroups";
-import type { TerminalTracker } from "../src/tracker";
+import type { StartingSession, TerminalTracker } from "../src/tracker";
 import type { UsageService } from "../src/usage";
 import { OmpViewProvider } from "../src/views";
 
@@ -19,10 +19,22 @@ const noMemory = { of: () => undefined, refresh: async () => {}, onDidChange: ne
 let html = "";
 
 /** The session list a provider posts for `sessions`, with `archived` session ids archived. */
-async function postedItems(sessions: { id: string; cwd: string; size?: number }[], archived: string[] = []) {
+async function postedItems(
+	sessions: { id: string; cwd: string; size?: number }[],
+	archived: string[] = [],
+	options: { starts?: StartingSession[]; queued?: { cwd: string; sessionFile: string }[]; history?: Promise<void>; send?: (receive: (m: unknown) => void) => void; cancel?: (key: string) => void; focus?: (key: string) => void } = {},
+) {
 	const list = sessions.map((s) => ({ ...s, file: path.join(s.cwd, `${s.id}.jsonl`), title: s.id, empty: false, created: 1, modified: 1 }));
-	const index = { ensure: async () => {}, list: () => list, onDidChange: new vscode.EventEmitter<void>().event } as unknown as SessionIndex;
-	const tracker = { openSessions: () => new Map(), onDidChange: new vscode.EventEmitter<void>().event } as unknown as TerminalTracker;
+	const index = { ensure: async () => options.history, list: () => list, find: (file: string) => list.find((s) => s.file === file), onDidChange: new vscode.EventEmitter<void>().event } as unknown as SessionIndex;
+	const starts = options.starts ?? [];
+	const tracker = {
+		openSessions: () => new Map(starts.flatMap((s) => s.sessionFile ? [[s.sessionFile, { ...s, launching: true }]] : [])),
+		queuedSessions: () => new Map(options.queued?.map((s) => [s.sessionFile, s])),
+		startingSessions: () => starts,
+		cancelLaunch: options.cancel,
+		focusLaunch: options.focus,
+		onDidChange: new vscode.EventEmitter<void>().event,
+	} as unknown as TerminalTracker;
 	const usage = { current: undefined, refresh: async () => {}, onDidChange: new vscode.EventEmitter<never>().event } as unknown as UsageService;
 	const store = new Map<string, unknown>();
 	const groups = new SessionGroups({
@@ -31,7 +43,7 @@ async function postedItems(sessions: { id: string; cwd: string; size?: number }[
 	} as unknown as vscode.ExtensionContext);
 	for (const id of archived) groups.archive(id);
 	const provider = new OmpViewProvider(index, tracker, usage, groups, () => {}, () => {}, noMemory, () => {});
-	const posted: { type?: string; items?: { id: string; detail: string; archived?: boolean }[] }[] = [];
+	const posted: { type?: string; items?: { id?: string; detail: string; state?: string; archived?: boolean; launch?: Pick<StartingSession, "key" | "startedAt"> }[] }[] = [];
 	let receive: ((m: unknown) => void) | undefined;
 	const view = {
 		visible: true,
@@ -52,7 +64,8 @@ async function postedItems(sessions: { id: string; cwd: string; size?: number }[
 		receive?.({ type: "ready" });
 		await immediate();
 		html = view.webview.html;
-		return posted.find((m) => m.type === "sessions")?.items ?? [];
+		if (receive) options.send?.(receive);
+		return posted.findLast((m) => m.type === "sessions")?.items ?? [];
 	} finally {
 		provider.dispose();
 	}
@@ -64,15 +77,49 @@ test("a row warns about a large session file without its size, which changes all
 	assert.ok(!JSON.stringify(items).includes(String(251 * 1024 * 1024)));
 });
 
+test("the sidebar receives startup times for saved and new sessions and targets the launch key", async () => {
+	const cwd = path.resolve("worktree");
+	const starts = [
+		{ key: "resume", startedAt: 100, cwd, sessionFile: path.join(cwd, "saved.jsonl") },
+		{ key: "fresh", startedAt: 200, cwd },
+	];
+	const actions: string[] = [];
+	const items = await postedItems([{ id: "saved", cwd }], [], {
+		starts,
+		focus: (key) => actions.push(`focus ${key}`),
+		cancel: (key) => actions.push(`cancel ${key}`),
+		send: (receive) => {
+			receive({ type: "focus-launch", key: "fresh" });
+			receive({ type: "cancel-launch", key: "resume" });
+			receive({ type: "cancel-launch", key: 100 });
+		},
+	});
+	assert.deepEqual(items.map((s) => [s.id, s.launch]), [
+		["saved", { key: "resume", startedAt: 100 }],
+		[undefined, { key: "fresh", startedAt: 200 }],
+	]);
+	assert.deepEqual(actions, ["focus fresh", "cancel resume"]);
+});
+
+test("queued and starting sessions reach the sidebar before the history scan finishes", async () => {
+	const cwd = path.resolve("worktree");
+	const items = await postedItems([{ id: "queued", cwd }, { id: "starting", cwd }, { id: "closed", cwd }], [], {
+		queued: [{ cwd, sessionFile: path.join(cwd, "queued.jsonl") }],
+		starts: [{ key: "terminal", startedAt: 100, cwd, sessionFile: path.join(cwd, "starting.jsonl") }],
+		history: new Promise(() => {}),
+	});
+	assert.deepEqual(items.map((s) => [s.id, s.state]), [["queued", "queued"], ["starting", "launching"]]);
+});
+
 const root = (fsPath: string, index: number) => ({ uri: vscode.Uri.file(fsPath), name: path.basename(fsPath), index });
 
 test("hovering, focusing or selecting a session row changes its colours only, so nothing in it moves", async () => {
 	await postedItems([{ id: "a", cwd: "/w" }]);
 	const css = html.slice(html.indexOf("<style>"), html.indexOf("</style>")).replace(/\/\*[\s\S]*?\*\//g, "");
-	const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, selector]) => /\.item[\w.-]*:(hover|focus|active)/.test(selector));
+	const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, selector]) => /\.(item|session-row)[\w.-]*:(hover|focus|active)/.test(selector));
 	assert.ok(rules.length >= 2, "the page has such rules");
 	const changed = rules.flatMap(([, , body]) => body.split(";").map((d) => d.split(":")[0].trim()).filter(Boolean));
-	assert.deepEqual([...new Set(changed)].sort(), ["background", "outline"]);
+	assert.deepEqual([...new Set(changed)].sort(), ["background", "outline", "outline-offset"]);
 });
 
 test("with several root folders a row names its root, so sessions at two roots do not look alike", async () => {
@@ -96,7 +143,7 @@ test("with one root folder a row shows only the path under it", async () => {
 test("a reloaded webview gets the session list again even when no session changed", async () => {
 	const session = { id: "s1", file: "/w/a.jsonl", cwd: "/w", title: "A", empty: false, created: 1, modified: 1 };
 	const index = { ensure: async () => {}, list: () => [session], onDidChange: new vscode.EventEmitter<void>().event } as unknown as SessionIndex;
-	const tracker = { openSessions: () => new Map(), onDidChange: new vscode.EventEmitter<void>().event } as unknown as TerminalTracker;
+	const tracker = { openSessions: () => new Map(), queuedSessions: () => new Map(), startingSessions: () => [], onDidChange: new vscode.EventEmitter<void>().event } as unknown as TerminalTracker;
 	const usage = { current: undefined, refresh: async () => {}, onDidChange: new vscode.EventEmitter<never>().event } as unknown as UsageService;
 	const store = new Map<string, unknown>();
 	const groups = new SessionGroups({

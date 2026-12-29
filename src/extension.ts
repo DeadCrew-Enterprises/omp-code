@@ -5,13 +5,14 @@ import { SESSION_BADGES, SessionDecorations } from "./decorations";
 import { FocusRequestHandler } from "./focusRequests";
 import { HookClient } from "./hookClient";
 import { LaunchRequestHandler } from "./launchRequests";
-import { leaseHeld, sessionFree } from "./lease";
+import { leaseHeld, leasedSessionIds, sessionFree } from "./lease";
 import { SessionMaintenance } from "./maintenance";
 import { MemoryMonitor } from "./memory";
 import { SessionDetails } from "./sessionDetails";
 import { colorLabel, GROUP_COLORS, SESSION_COLORS, SessionGroups } from "./sessionGroups";
 import { SessionIndex, type SessionInfo } from "./sessions";
 import { systemNotify } from "./systemNotify";
+import { registerTerminalCopy } from "./terminalCopy";
 import { type SessionState, type StateChange, TerminalTracker } from "./tracker";
 import { Trimmer } from "./trimmer";
 import { UsageService } from "./usage";
@@ -57,7 +58,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 	const index = new SessionIndex();
 	const usage = new UsageService();
 	const groups = new SessionGroups(context);
-	const tracker = new TerminalTracker(context, context.asAbsolutePath("out/hook/vscode-session-restore.js"), index, leaseHeld, groups);
+	const tracker = new TerminalTracker(context, context.asAbsolutePath("out/hook/vscode-session-restore.js"), index, leasedSessionIds, groups);
 
 	const newSession = async () => {
 		const config = vscode.workspace.getConfiguration("omp");
@@ -320,6 +321,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		tracker.onDidChangeState(notify),
 		vscode.commands.registerCommand("omp.focusNextWaiting", focusNextWaiting),
 		vscode.window.registerWebviewViewProvider("omp.main", view),
+		registerTerminalCopy(tracker),
 		vscode.commands.registerCommand("omp.newSession", newSession),
 		// The same command with the colored π icon, for the editor tab bar.
 		vscode.commands.registerCommand("omp.newSessionFromEditorTitle", newSession),
@@ -419,10 +421,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		}),
 	);
 
-	await tracker.start();
-
-	// Remote windows (SSH, WSL, containers) neither announce a handler nor take launch or focus requests.
-	if (vscode.env.remoteName === undefined) {
+	// VS Code waits for activation before it resolves a webview that opened the extension.
+	// Let the sidebar resolve while the tracker restores the workspace in the background.
+	void tracker.start(() => {
+		if (vscode.workspace.getConfiguration("omp").get<boolean>("focusOnStartup", true)) {
+			void vscode.commands.executeCommand("workbench.view.extension.omp");
+		}
+	}).then(async (ready) => {
+		// Remote windows (SSH, WSL, containers) neither announce a handler nor take launch or focus requests.
+		if (!ready || vscode.env.remoteName !== undefined) return;
 		// Focus requests first: the handler file that announces them is written by the launch handler.
 		const focusRequests = new FocusRequestHandler(tracker);
 		context.subscriptions.push(focusRequests);
@@ -430,9 +437,5 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		const launchRequests = new LaunchRequestHandler(tracker, context.extension, activatedAt);
 		context.subscriptions.push(launchRequests);
 		await launchRequests.start();
-	}
-
-	if (vscode.workspace.getConfiguration("omp").get<boolean>("focusOnStartup", true)) {
-		void vscode.commands.executeCommand("workbench.view.extension.omp");
-	}
+	}).catch((err: unknown) => tracker.log.error(`Could not finish OMP startup: ${err instanceof Error ? err.message : String(err)}`));
 }

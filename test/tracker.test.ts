@@ -5,11 +5,14 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, test } from "node:test";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import * as vscode from "vscode";
+import { normPath } from "../src/config";
 import { anyHeld, leaseHeld } from "../src/lease";
 import type { SessionIndex, SessionInfo } from "../src/sessions";
 import { SessionGroups } from "../src/sessionGroups";
-import { type LaunchOptions, orphanedOmp, TerminalTracker } from "../src/tracker";
+import { type LaunchOptions, orphanedOmp, TerminalTracker, TERMINAL_ENV } from "../src/tracker";
+import type { FakeTerminal } from "./editorArea";
 import type { EditorArea } from "./editorArea";
 
 /** State and controls the VS Code stub in `setup.ts` exposes. */
@@ -87,9 +90,9 @@ function tracker(isLeased: (ids: readonly string[]) => Promise<boolean>) {
 	const asked: (readonly string[])[] = [];
 	const launched: LaunchOptions[] = [];
 	const ctx = { workspaceState: { get: () => undefined, update: async () => {} } } as unknown as vscode.ExtensionContext;
-	const t = new TerminalTracker(ctx, "hook.ts", index, (ids) => {
+	const t = new TerminalTracker(ctx, "hook.ts", index, async (ids) => {
 		asked.push(ids);
-		return isLeased(ids);
+		return new Set(await isLeased(ids) ? ids : []);
 	});
 	Object.assign(t, { launch: (opts: LaunchOptions) => launched.push(opts) });
 	return { t, asked, launched };
@@ -243,6 +246,101 @@ test("restore launches a free session and leaves a held one for the next start",
 	assert.deepEqual(free.launched, [{ cwd: "C:\\work", sessionFile: OLD }]);
 });
 
+/** Saved sessions with separate worktree directories and no running agents. */
+function savedWindow(count: number) {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-restore-"));
+	testing.values.set("omp.agentDir", dir);
+	testing.values.set("omp.terminalLocation", "panel");
+	testing.values.set("omp.restoreContinuesTurns", true);
+	const { t, memento } = titleTracker();
+	const sessions = Array.from({ length: count }, (_, i) => {
+		const cwd = fs.mkdtempSync(path.join(dir, "worktree-"));
+		const sessionFile = path.join(dir, `session-${i}.jsonl`);
+		fs.writeFileSync(sessionFile, "");
+		return { cwd, sessionFile };
+	});
+	memento.set("omp.openSessions", sessions);
+	const started = t.start();
+	const terminals = testing.created as FakeTerminal[];
+	const report = (i: number) => {
+		const env = terminals[i].creationOptions.env as Record<string, string>;
+		const file = path.join(dir, "vscode-terminals", `${env[TERMINAL_ENV]}.json`);
+		fs.writeFileSync(file, JSON.stringify({ ...sessions[i], state: "idle" }));
+		(t as unknown as { applyMapFile(file: string): void }).applyMapFile(file);
+	};
+	const cleanup = async () => {
+		t.dispose();
+		await started;
+		fs.rmSync(dir, { recursive: true, force: true });
+	};
+	return { t, memento, sessions, started, terminals, report, cleanup };
+}
+
+test("startup restore opens every terminal while earlier PTYs and agents are still starting", async (context) => {
+	context.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+	let resolvePty!: (pid: number) => void;
+	const pty = new Promise<number>((resolve) => { resolvePty = resolve; });
+	const create = testing.area.createTerminal.bind(testing.area);
+	context.mock.method(testing.area, "createTerminal", (options: Record<string, unknown>) => {
+		const terminal = create(options);
+		terminal.processId = pty;
+		return terminal;
+	});
+	const { t, sessions, started, terminals, report, cleanup } = savedWindow(15);
+	try {
+		await nextTurn();
+		assert.equal(terminals.length, sessions.length, "all terminals opened without waiting for any PID or hook report");
+		const launch = t.startingSessions()[0];
+		resolvePty(1);
+		await started;
+		assert.deepEqual(
+			terminals.map(({ creationOptions: { cwd, shellArgs } }) => [cwd, ...(shellArgs as string[]).slice(-2)]),
+			sessions.map(({ cwd, sessionFile }) => [cwd, "--restore", sessionFile]),
+		);
+		context.mock.timers.tick(60_000);
+		assert.equal(prompts.length, 0);
+		assert.deepEqual(t.startingSessions()[0], launch, "the start time stays available for the elapsed timer");
+		assert.equal(t.openSessions().get(normPath(sessions[0].sessionFile))?.launching, true);
+		report(0);
+		assert.equal(t.openSessions().get(normPath(sessions[0].sessionFile))?.state, "idle");
+		assert.ok(t.startingSessions().every((s) => s.key !== launch.key));
+		t.cancelLaunch(launch.key);
+		assert.equal(terminals[0].exitStatus, undefined, "a stale cancel action leaves a reported agent running");
+	} finally {
+		resolvePty(1);
+		await cleanup();
+	}
+});
+
+test("cancelling a startup closes its terminal and keeps the other sessions saved through shutdown", async (context) => {
+	context.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+	const shown = testing.area.createTerminal.bind(testing.area);
+	let resolvePty!: (pid: number) => void;
+	const pty = new Promise<number>((resolve) => { resolvePty = resolve; });
+	context.mock.method(testing.area, "createTerminal", (options: Record<string, unknown>) => {
+		const terminal = shown(options);
+		terminal.processId = pty;
+		return terminal;
+	});
+	const { t, memento, sessions, started, terminals, cleanup } = savedWindow(4);
+	try {
+		await nextTurn();
+		const [starting] = t.startingSessions();
+		t.cancelLaunch(starting.key);
+		assert.ok(terminals[0].exitStatus);
+		assert.ok(fs.existsSync(sessions[0].sessionFile), "the conversation can still be opened manually");
+		assert.equal(t.openSessions().has(normPath(sessions[0].sessionFile)), false);
+		assert.equal(terminals.length, 4);
+		terminals[1].dispose("shutdown");
+		resolvePty(1);
+		await started;
+		assert.deepEqual(memento.get("omp.openSessions"), sessions.slice(1));
+	} finally {
+		resolvePty(1);
+		await cleanup();
+	}
+});
+
 test("an omp whose window died after this one started is ended, and the session it held is restored", { skip: process.platform === "win32" }, async () => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-reap-"));
 	// Stands in for omp blocked writing to a pty nobody reads: it ignores SIGTERM. Its command line
@@ -292,7 +390,7 @@ test("a terminal re-adopted in a workspace with fresh storage rejoins its group,
 		before.assign("old-id", before.create("Agents")!.id);
 		const ctx = { workspaceState: memento(), globalState } as unknown as vscode.ExtensionContext;
 		const groups = new SessionGroups(ctx);
-		const t = new TerminalTracker(ctx, "hook.ts", index, async () => false, groups);
+		const t = new TerminalTracker(ctx, "hook.ts", index, async () => new Set(), groups);
 		const inner = t as unknown as { track(terminal: vscode.Terminal, key: string, cwd: string): unknown; applyMapFile(file: string): void };
 		inner.track({ name: "a" } as vscode.Terminal, "key-a", "");
 		const report = (sessionFile: string) => {
@@ -323,8 +421,7 @@ function groupedTracker() {
 		asAbsolutePath: (p: string) => path.join("/ext", p),
 	} as unknown as vscode.ExtensionContext;
 	const groups = new SessionGroups(ctx);
-	const t = new TerminalTracker(ctx, "hook.ts", index, async () => false, groups);
-	Object.assign(t, { watchForReport: () => {} });
+	const t = new TerminalTracker(ctx, "hook.ts", index, async () => new Set(), groups);
 	const inner = t as unknown as { track(terminal: vscode.Terminal, key: string, cwd: string, sessionFile?: string): unknown };
 	return { t, groups, inner };
 }
@@ -471,7 +568,6 @@ test("an enabled session title gives a new terminal the OMP image and no fixed n
 	testing.values.set("omp.terminalSessionTitle", true);
 	testing.values.set("omp.terminalTitleCollapse", "initials");
 	const { t } = titleTracker();
-	Object.assign(t, { watchForReport: () => {} });
 	await t.launch({});
 	const options = testing.terminals.at(-1) as { iconPath: vscode.Uri; name?: string; env?: Record<string, string> };
 	assert.ok(options.iconPath instanceof vscode.Uri);
@@ -487,7 +583,6 @@ test("an enabled session title gives a new terminal the OMP image and no fixed n
 
 test("omp launches without OSC 8 hyperlinks unless the setting allows them", async () => {
 	const { t } = titleTracker();
-	Object.assign(t, { watchForReport: () => {} });
 	await t.launch({});
 	const env = () => (testing.terminals.at(-1) as { env: Record<string, string> }).env;
 	assert.equal(env().PI_NO_HYPERLINKS, "1", "each linked redraw would leave VS Code's terminal a marker");
@@ -500,7 +595,6 @@ test("omp launches without OSC 8 hyperlinks unless the setting allows them", asy
 test("the configured codicon stays while the setting is off", async () => {
 	testing.values.set("omp.terminalIcon", "terminal");
 	const { t } = titleTracker();
-	Object.assign(t, { watchForReport: () => {} });
 	await t.launch({});
 	const options = testing.terminals.at(-1) as { iconPath: vscode.ThemeIcon; env?: Record<string, string> };
 	assert.ok(options.iconPath instanceof vscode.ThemeIcon);
@@ -555,7 +649,6 @@ test("tells the hook which omp terminal has the keyboard", () => {
 
 test("a new session gets its own locked editor group by default", async () => {
 	const { t } = titleTracker();
-	Object.assign(t, { watchForReport: () => {} });
 	await t.launch({});
 	assert.deepEqual(testing.commands, ["workbench.action.newGroupRight", "workbench.action.lockEditorGroup"]);
 });
@@ -563,7 +656,6 @@ test("a new session gets its own locked editor group by default", async () => {
 test("the last group mode reuses the group of the previous session", async () => {
 	testing.values.set("omp.terminalTabGroup", "last");
 	const { t } = titleTracker();
-	Object.assign(t, { watchForReport: () => {} });
 	await t.launch({});
 	assert.deepEqual(testing.commands, ["workbench.action.newGroupRight", "workbench.action.lockEditorGroup"], "the first session gets a new group");
 	testing.commands.length = 0;
@@ -577,7 +669,6 @@ test("the last group mode reuses the group of the previous session", async () =>
 test("the last group mode opens a new locked group when the previous one is gone", async () => {
 	testing.values.set("omp.terminalTabGroup", "last");
 	const { t } = titleTracker();
-	Object.assign(t, { watchForReport: () => {} });
 	await t.launch({});
 	testing.commands.length = 0;
 	(testing.created.at(-1) as vscode.Terminal).dispose();
@@ -589,7 +680,6 @@ test("the last group mode opens a new locked group when the previous one is gone
 test("the none group mode uses the active group unlocked", async () => {
 	testing.values.set("omp.terminalTabGroup", "none");
 	const { t } = titleTracker();
-	Object.assign(t, { watchForReport: () => {} });
 	await t.launch({});
 	assert.deepEqual(testing.commands, ["workbench.action.unlockEditorGroup"]);
 	const options = testing.terminals.at(-1) as { location: { viewColumn: number } };
@@ -599,7 +689,6 @@ test("the none group mode uses the active group unlocked", async () => {
 test("the collapse mode reaches omp only when a shortening is chosen", async () => {
 	testing.values.set("omp.terminalSessionTitle", true);
 	const { t } = titleTracker();
-	Object.assign(t, { watchForReport: () => {} });
 	const envOf = () => (testing.terminals.at(-1) as { env?: Record<string, string> }).env?.OMP_VSCODE_TITLE_COLLAPSE;
 	await t.launch({});
 	assert.equal(envOf(), undefined, "none by default");
@@ -611,7 +700,6 @@ test("the collapse mode reaches omp only when a shortening is chosen", async () 
 test("a session moved to another editor group becomes the last one", async () => {
 	testing.values.set("omp.terminalTabGroup", "last");
 	const { t } = titleTracker();
-	Object.assign(t, { watchForReport: () => {} });
 	await t.launch({});
 	const terminal = testing.created.at(-1) as vscode.Terminal;
 
@@ -662,7 +750,6 @@ test("keeps a heartbeat for launched sessions and clears it on a clean shutdown"
 test("a configured agent directory is passed to omp so the hook writes where the extension looks", async () => {
 	testing.values.set("omp.agentDir", path.join(os.tmpdir(), "omp-agent-dir"));
 	const { t } = titleTracker();
-	Object.assign(t, { watchForReport: () => {} });
 	await t.launch({});
 	const options = testing.terminals.at(-1) as { env?: Record<string, string> };
 	assert.equal(options.env?.PI_CODING_AGENT_DIR, path.join(os.tmpdir(), "omp-agent-dir"));
@@ -687,8 +774,7 @@ test("sessions of one group share a locked editor group, and the group colour ti
 	groups.assign("new-id", group.id);
 
 	testing.values.set("omp.terminalTabsPerGroup", true);
-	const t = new TerminalTracker(ctx, "hook.ts", index, async () => false, groups);
-	Object.assign(t, { watchForReport: () => {} });
+	const t = new TerminalTracker(ctx, "hook.ts", index, async () => new Set(), groups);
 	// The first launch opens its own locked group.
 	await t.launch({ sessionFile: OLD });
 	assert.deepEqual(testing.commands, ["workbench.action.newGroupRight", "workbench.action.lockEditorGroup"]);

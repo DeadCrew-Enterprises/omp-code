@@ -277,11 +277,12 @@ export class TerminalPlaces implements vscode.Disposable {
 			holder.panel.dispose();
 			await until(() => !group()?.tabs.includes(holder.tab));
 		}
+		const needsMove = () => group()?.tabs.indexOf(tab) !== Math.min(index, (group()?.tabs.length ?? 1) - 1);
+		if ((!berth.pinned || tab.isPinned) && !needsMove()) return;
 		// VS Code tells of the tab before it tells that its group is the active one now.
 		await until(isFront);
 		if (berth.pinned && !tab.isPinned && isFront()) await vscode.commands.executeCommand("workbench.action.pinEditor");
-		const last = (group()?.tabs.length ?? 1) - 1;
-		if (group()?.tabs.indexOf(tab) !== Math.min(index, last) && isFront()) {
+		if (needsMove() && isFront()) {
 			await vscode.commands.executeCommand("moveActiveEditor", { to: "position", by: "tab", value: index + 1 });
 		}
 	}

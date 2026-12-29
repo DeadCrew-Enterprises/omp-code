@@ -5,7 +5,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, test } from "node:test";
-import { setTimeout as sleep } from "node:timers/promises";
+import { setImmediate as nextTurn, setTimeout as sleep } from "node:timers/promises";
 import * as vscode from "vscode";
 import { TerminalPlaces } from "../src/places";
 import { SessionGroups } from "../src/sessionGroups";
@@ -24,7 +24,7 @@ afterEach(() => {
 const index = { find: (file: string) => ({ file, id: path.basename(file, ".jsonl") }) as SessionInfo, continuations: () => [], predecessors: () => [] } as unknown as SessionIndex;
 
 /** A window: its storage outlives a reload, which `reload` starts a new tracker for. */
-function openWindow(memento = new Map<string, unknown>(), isLeased: (ids: readonly string[]) => Promise<boolean> = async () => false) {
+function openWindow(memento = new Map<string, unknown>(), leased: (ids: readonly string[]) => Promise<ReadonlySet<string>> = async () => new Set()) {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-places-"));
 	testing.values.set("omp.agentDir", dir);
 	testing.values.set("omp.terminalTabGroup", "last");
@@ -34,8 +34,7 @@ function openWindow(memento = new Map<string, unknown>(), isLeased: (ids: readon
 		asAbsolutePath: (p: string) => path.join("/ext", p),
 	} as unknown as vscode.ExtensionContext;
 	const groups = new SessionGroups(ctx);
-	const t = new TerminalTracker(ctx, "hook.ts", index, isLeased, groups);
-	Object.assign(t, { watchForReport: () => {} });
+	const t = new TerminalTracker(ctx, "hook.ts", index, leased, groups);
 	const inner = t as unknown as { tracked: { terminal: vscode.Terminal; sessionFile?: string; pid?: number; reported: boolean }[]; notePlaces(): void };
 	cleanups.push(() => {
 		t.dispose();
@@ -244,12 +243,17 @@ test("sessions whose groups are gone get new ones, together as before", async ()
 test("a session another omp held at startup goes to its group later, wherever that has moved", async () => {
 	const memento = new Map<string, unknown>();
 	let held = true;
-	const { t, file, inner, saved } = openWindow(memento, async (ids) => held && ids.includes("late"));
+	const checks: (readonly string[])[] = [];
+	const { t, file, inner, saved } = openWindow(memento, async (ids) => {
+		checks.push(ids);
+		return new Set(ids.filter((id) => held && id === "late"));
+	});
 	const [first, late] = ["first", "late"].map(file);
 	area.openTab(area.groups[0], new TabInputText("file:/notes"), () => "notes", true);
 	for (const g of [area.addGroup(), area.addGroup()]) g.locked = true;
 	memento.set("omp.openSessions", [first, late].map((sessionFile, i) => ({ sessionFile, cwd: "/", place: { column: i + 2, index: 0, shown: true } })));
 	await t.start();
+	assert.deepEqual(checks, [["first", "late"]], "one lease lookup covers the restore batch");
 	assert.deepEqual(area.picture(), ["*notes", "L *omp", "L "]);
 	(inner.tracked[0].terminal as unknown as FakeTerminal).dispose();
 	assert.deepEqual(area.picture(), ["*notes", "L "], "its group is the second one now");
@@ -263,6 +267,32 @@ test("a session another omp held at startup goes to its group later, wherever th
 	assert.equal(area.reshaped, 0);
 	assert.equal(area.active, area.groups[0]);
 	assert.ok(saved().some((s) => s.sessionFile === late));
+});
+
+test("restored tabs in one editor group wait for the previous PTY, then start before its agent reports", async (context) => {
+	const { t, memento, file } = openWindow();
+	const [a, b] = ["a", "b"].map(file);
+	memento.set("omp.openSessions", [a, b].map((sessionFile, index) => ({ sessionFile, cwd: "/", place: { column: 1, index } })));
+	let resolvePty!: (pid: number) => void;
+	const pty = new Promise<number>((resolve) => { resolvePty = resolve; });
+	const create = area.createTerminal.bind(area);
+	context.mock.method(area, "createTerminal", (options: Record<string, unknown>) => {
+		const terminal = create(options);
+		if (area.terminals.length === 1) terminal.processId = pty;
+		return terminal;
+	});
+	const started = t.start();
+	try {
+		await nextTurn();
+		assert.equal(area.terminals.length, 1, "the next tab would hide the first terminal before it can spawn");
+		resolvePty(1);
+		await started;
+		assert.equal(area.terminals.length, 2);
+		assert.equal(t.startingSessions().length, 2, "both agents are still initializing");
+	} finally {
+		resolvePty(1);
+		await started;
+	}
 });
 
 test("an extension host restart keeps the sessions still waiting to be restored", async () => {

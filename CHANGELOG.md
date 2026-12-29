@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2
+
+- The sidebar shows queued sessions as soon as workspace restore begins. Terminals open in the background and agents initialize in parallel while each session reports its status.
+- Starting sessions show elapsed time and can be cancelled from their sidebar row. Slow agents can report ready whenever they finish starting.
+- Terminal copy can recover logical line breaks from saved OMP output, including inline code and visible thinking. On macOS, `Cmd+C` repairs line breaks and `Cmd+Shift+C` copies the terminal rows as displayed.
+
 ## 0.2.1
 
 - Restarting a session, also after a trim, keeps its tab where it was: the same position in the same editor group, locked or not. No group closes, opens or changes its size, the tabs that were showing show again, and the keyboard stays where it is. In the terminal panel the session stays between the same neighbours.

@@ -5,7 +5,7 @@ import { isWithin, normPath } from "./config";
 import type { MemoryMonitor } from "./memory";
 import type { SessionGroups } from "./sessionGroups";
 import type { SessionIndex, SessionInfo } from "./sessions";
-import type { SessionState, TerminalTracker } from "./tracker";
+import type { SessionState, StartingSession, TerminalTracker } from "./tracker";
 import { refreshMinutes, showPace, type UsageService, visibleProviders, warnPercent } from "./usage";
 import { type SessionWarning, sessionWarnings, warnLimits } from "./warnings";
 import { worktreeFolders } from "./worktrees";
@@ -58,7 +58,7 @@ section.collapsed#sessions .body { display: none; }
 .reset .at { margin-left: auto; }
 
 .new { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 4px; margin: 4px 0 8px; border-radius: 4px; text-align: left; }
-.new:hover, .item:hover { background: var(--vscode-list-hoverBackground); }
+.new:hover, .session-row:hover { background: var(--vscode-list-hoverBackground); }
 .new svg { flex: none; }
 .search { display: flex; align-items: center; gap: 6px; padding: 4px 6px; margin-bottom: 8px; border: 1px solid var(--vscode-input-border, transparent); background: var(--vscode-input-background); border-radius: 4px; }
 .search:focus-within { border-color: var(--vscode-focusBorder); }
@@ -77,11 +77,14 @@ html { scrollbar-color: auto; }
 #list:hover, #list.scrolling { --thumb: var(--vscode-scrollbarSlider-background); }
 #list::-webkit-scrollbar-thumb:hover { background-color: var(--vscode-scrollbarSlider-hoverBackground); }
 #list::-webkit-scrollbar-thumb:active { background-color: var(--vscode-scrollbarSlider-activeBackground); }
-.item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 4px; border-radius: 4px; text-align: left; }
-.item:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
+.session-row { display: flex; align-items: center; border-radius: 4px; }
+.item { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; padding: 5px 4px; border-radius: 4px; text-align: left; }
+.item:focus-visible, .cancel-launch:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+.cancel-launch { flex: none; width: 22px; height: 22px; margin-right: 2px; padding: 0; border-radius: 3px; font-size: 17px; line-height: 1; }
+.cancel-launch:hover { background: var(--vscode-toolbar-hoverBackground); }
 .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .detail { display: block; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.time { flex: none; font-size: 11px; }
+.time { flex: none; font-size: 11px; font-variant-numeric: tabular-nums; }
 .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: transparent; }
 .dot.idle { background: var(--vscode-testing-iconPassed, #3fb950); }
 /* Processing fades green, a question to the operator blue, a wait on subagents orange. */
@@ -90,6 +93,7 @@ html { scrollbar-color: auto; }
 .dot.subagents { background: var(--vscode-charts-orange, #d18616); animation: pulse 1.2s ease-in-out infinite; }
 /* Resumed, and omp has not reported yet: it can take several seconds to boot and paint. */
 .dot.launching { box-shadow: inset 0 0 0 1px var(--vscode-descriptionForeground); animation: pulse 1.2s ease-in-out infinite; }
+.dot.queued { box-shadow: inset 0 0 0 1px var(--vscode-descriptionForeground); }
 @keyframes pulse { 50% { opacity: .3; } }
 @media (prefers-reduced-motion: reduce) { .dot.working, .dot.waiting, .dot.subagents, .dot.launching { animation: none; } }
 .group { display: flex; align-items: center; margin: 10px 0 4px; }
@@ -250,7 +254,17 @@ function group(ms) {
 	if (ms >= start - 6 * day) return "This week";
 	return "Older";
 }
-const STATE_LABEL = { launching: "open, starting", idle: "open, idle", working: "open, working", subagents: "open, on subagents", waiting: "open, needs input" };
+const STATE_LABEL = { queued: "queued for restore", launching: "open, starting", idle: "open, idle", working: "open, working", subagents: "open, on subagents", waiting: "open, needs input" };
+function launchTime(startedAt) {
+	const seconds = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+	if (seconds < 60) return seconds + "s";
+	const minutes = Math.floor(seconds / 60);
+	if (minutes < 60) return minutes + "m " + String(seconds % 60).padStart(2, "0") + "s";
+	return Math.floor(minutes / 60) + "h " + String(minutes % 60).padStart(2, "0") + "m";
+}
+function updateLaunchTimes() {
+	for (const time of list.querySelectorAll("[data-started-at]")) time.textContent = "Starting " + launchTime(Number(time.dataset.startedAt));
+}
 // Collapsed groups by key; ignored while searching so every match shows.
 state.groups = state.groups || {};
 function headHtml(key, label, count, collapsed, cwd) {
@@ -298,14 +312,23 @@ let searching = false;
 const WARN_LABEL = { memory: "omp uses a lot of memory", file: "the session file is very large" };
 function warnText(warn) { const text = warn.map(w => WARN_LABEL[w]).join(" and "); return text[0].toUpperCase() + text.slice(1) + ". Click for details and cleanup."; }
 function rowHtml(s, detail) {
-	const ctx = { webviewSection: "session", file: s.file, id: s.id, group: s.groupId || "", sessionOpen: !!s.state, archived: !!s.archived, preventDefaultContextMenuItems: true };
-	return '<button class="item" tabindex="-1" draggable="true" data-file="' + esc(s.file) + '" data-id="' + esc(s.id) + '" data-vscode-context="' + esc(JSON.stringify(ctx)) + '"'
+	const ctx = { webviewSection: "session", file: s.file, id: s.id, group: s.groupId || "", sessionOpen: !!s.state && s.state !== "queued", archived: !!s.archived, preventDefaultContextMenuItems: true };
+	const key = s.file || s.launch.key;
+	return '<div class="session-row"><button class="item" tabindex="-1" data-row-key="' + esc(key) + '"'
+		+ (s.file ? ' data-file="' + esc(s.file) + '"' : '')
+		+ (s.id ? ' data-id="' + esc(s.id) + '" draggable="true" data-vscode-context="' + esc(JSON.stringify(ctx)) + '"' : '')
+		+ (s.launch ? ' data-launch-key="' + esc(s.launch.key) + '"' : '')
+		+ (s.state === "queued" ? ' aria-disabled="true"' : '')
 		+ ' title="' + esc(s.title) + (s.state ? " (" + STATE_LABEL[s.state] + ")" : "") + '">'
-		+ '<span class="dot' + (s.state ? " " + s.state : "") + '"></span>'
+		+ '<span class="dot' + (s.state ? " " + s.state : "") + '" aria-hidden="true"></span>'
 		+ '<span class="title">' + esc(s.title) + (detail ? '<span class="detail muted">' + esc(detail) + '</span>' : "") + '</span>'
 		+ (s.color ? '<span class="cd" style="--gcolor: var(' + colorVar(s.color) + ')"></span>' : "")
 		+ (s.warn ? '<span class="rowwarn" title="' + esc(warnText(s.warn)) + '" aria-label="' + esc(warnText(s.warn)) + '">' + WARN + '</span>' : "")
-		+ '<span class="time muted">' + ago(s.time) + '</span></button>';
+		+ (s.launch
+			? '<span class="time muted" data-started-at="' + esc(s.launch.startedAt) + '">Starting ' + launchTime(s.launch.startedAt) + '</span>'
+			: '<span class="time muted">' + (s.state === "queued" ? "Queued" : ago(s.time)) + '</span>')
+		+ '</button>' + (s.launch ? '<button class="cancel-launch" data-launch-key="' + esc(s.launch.key) + '" title="Cancel startup" aria-label="Cancel startup for ' + esc(s.title) + '">×</button>' : '')
+		+ '</div>';
 }
 // A named group: its own colour, a drop target for sessions, and a drag handle for reordering.
 function namedHeadHtml(g, count) {
@@ -338,7 +361,9 @@ function renderSessions() {
 	}
 	// Live sessions re-render this list about once a second; keep keyboard focus on the same row or header.
 	const active = document.activeElement;
-	const focused = active && active.classList.contains("item") ? "f:" + active.dataset.file : active && active.classList.contains("gtoggle") ? "g:" + active.dataset.group : null;
+	const activeCancel = active?.classList.contains("cancel-launch") ? active : null;
+	const activeRow = activeCancel ? activeCancel.previousElementSibling : active;
+	const focused = activeRow?.dataset.rowKey ? "f:" + activeRow.dataset.rowKey : activeRow?.classList.contains("gtoggle") ? "g:" + activeRow.dataset.group : null;
 	const openCollapsed = !searching && !!state.groups.open;
 	// Named groups come first, in their manual order; Open and the date/folder groups follow.
 	let html = "";
@@ -365,10 +390,11 @@ function renderSessions() {
 	html += '<div class="dropend" data-drop-group="open" title="Drop a session here to remove it from its group"></div>';
 	list.innerHTML = html;
 	const rows = navRows();
-	const again = focused === null ? undefined : rows.find(r => (r.classList.contains("item") ? "f:" + r.dataset.file : "g:" + r.dataset.group) === focused);
+	const again = focused === null ? undefined : rows.find(r => (r.classList.contains("item") ? "f:" + r.dataset.rowKey : "g:" + r.dataset.group) === focused);
 	// One row is tabbable (roving tabindex); arrows move between rows and group headers.
 	if (rows.length) (again || rows[0]).tabIndex = 0;
-	if (again) again.focus({ preventScroll: true });
+	const cancel = again?.nextElementSibling;
+	if (again) (activeCancel && cancel?.dataset.launchKey === activeCancel.dataset.launchKey ? cancel : again).focus({ preventScroll: true });
 }
 function navRows() { return [...list.querySelectorAll(".item, .gtoggle")]; }
 function focusRow(row) {
@@ -378,6 +404,8 @@ function focusRow(row) {
 }
 document.getElementById("new").addEventListener("click", () => vscode.postMessage({ type: "new" }));
 list.addEventListener("click", e => {
+	const cancel = e.target.closest(".cancel-launch");
+	if (cancel) { vscode.postMessage({ type: "cancel-launch", key: cancel.dataset.launchKey }); return; }
 	const add = e.target.closest(".gnew");
 	if (add) { vscode.postMessage({ type: "new", cwd: add.dataset.cwd }); return; }
 	const menu = e.target.closest(".gmenu");
@@ -403,7 +431,9 @@ list.addEventListener("click", e => {
 		return;
 	}
 	const el = e.target.closest(".item");
-	if (el) vscode.postMessage({ type: "open", file: el.dataset.file });
+	if (el?.getAttribute("aria-disabled") === "true") return;
+	if (el?.dataset.launchKey) vscode.postMessage({ type: "focus-launch", key: el.dataset.launchKey });
+	else if (el?.dataset.file) vscode.postMessage({ type: "open", file: el.dataset.file });
 });
 list.addEventListener("keydown", e => {
 	const rows = navRows();
@@ -514,14 +544,15 @@ window.addEventListener("message", e => {
 	else if (e.data.type === "sessions") { ({ items, groupBy, groups } = e.data); renderSessions(); }
 });
 setInterval(() => { renderUsage(); renderSessions(); }, 60000);
+setInterval(updateLaunchTimes, 1000);
 renderUsage();
 renderSessions();
 vscode.postMessage({ type: "ready" });
 `;
 
 interface SessionItem {
-	file: string;
-	id: string;
+	file?: string;
+	id?: string;
 	title: string;
 	detail: string;
 	/** Modified or created time, per `omp.sessions.sortBy`: the row shows it and date groups use it. */
@@ -530,8 +561,9 @@ interface SessionItem {
 	folder?: string;
 	/** Where the session ran; a folder group's new-session button starts there. */
 	cwd: string;
-	/** Set only for sessions open in a terminal; "launching" until omp first reports. */
-	state?: SessionState | "launching";
+	/** Set for sessions being restored or already open in a terminal. */
+	state?: SessionState | "launching" | "queued";
+	launch?: Pick<StartingSession, "key" | "startedAt">;
 	/** The session group this session belongs to, if any. */
 	groupId?: string;
 	/** Effective tab colour: the session's own, else its group's. */
@@ -568,7 +600,8 @@ export function workspaceSessions(index: SessionIndex): SessionInfo[] {
 
 export class OmpViewProvider implements vscode.WebviewViewProvider, vscode.Disposable {
 	private view: vscode.WebviewView | undefined;
-	private sessionsDirty = true;
+	private historyScan: Promise<void> | undefined;
+	private historyReady = false;
 	/** The last posted session list, minus its times: live sessions rewrite those every second. */
 	private lastSessions: string | undefined;
 	private usageTimer: NodeJS.Timeout | undefined;
@@ -624,6 +657,8 @@ export class OmpViewProvider implements vscode.WebviewViewProvider, vscode.Dispo
 				void this.memory.refresh();
 			} else if (m?.type === "new") this.onNew(typeof m.cwd === "string" ? m.cwd : undefined);
 			else if (m?.type === "open" && typeof m.file === "string") this.open(m.file);
+			else if (m?.type === "focus-launch" && typeof m.key === "string") this.tracker.focusLaunch(m.key);
+			else if (m?.type === "cancel-launch" && typeof m.key === "string") this.tracker.cancelLaunch(m.key);
 			else if (m?.type === "details" && typeof m.file === "string") this.onDetails(m.file);
 			else if (m?.type === "group-actions" && typeof m.group === "string") this.onGroupActions(m.group);
 			else if (m?.type === "group-order" && typeof m.group === "string" && Array.isArray(m.ids)) this.groups.reorderInGroup(m.group, m.ids.filter((id: unknown) => typeof id === "string"));
@@ -671,46 +706,78 @@ export class OmpViewProvider implements vscode.WebviewViewProvider, vscode.Dispo
 	}
 
 	refreshSessions(force = false): void {
-		if (!this.view || (!this.view.visible && !force)) {
-			this.sessionsDirty = true;
-			return;
-		}
-		this.sessionsDirty = false;
-		// The first call waits for the initial scan, which yields to the extension host as it goes.
-		void this.index.ensure().then(() => this.postSessions());
+		if (!this.view || (!this.view.visible && !force)) return;
+		this.postSessions();
+		this.historyScan ??= this.index.ensure().then(() => {
+			this.historyReady = true;
+			if (force || this.view?.visible) this.postSessions();
+		}).catch((err: unknown) => {
+			this.tracker.log.error(`Could not load session history: ${err instanceof Error ? err.message : String(err)}`);
+		});
 	}
 
 	private postSessions(): void {
 		if (!this.view) return;
+		const open = this.tracker.openSessions();
+		const queued = this.tracker.queuedSessions();
+		const starting = new Map(this.tracker.startingSessions().map((s) => [s.key, s]));
+		if (!this.historyReady && !this.lastSessions && !open.size && !queued.size && !starting.size) return;
+
+		// Live and queued sessions can be listed directly while the full history is still scanning.
+		const sessions = new Map<string, Omit<SessionInfo, "id"> & { id?: string }>();
+		if (this.historyReady) {
+			for (const session of workspaceSessions(this.index)) sessions.set(normPath(session.file), session);
+		}
+		for (const { sessionFile, cwd } of [...queued.values(), ...open.values()]) {
+			const key = normPath(sessionFile);
+			if (sessions.has(key)) continue;
+			sessions.set(key, this.index.find(sessionFile) ?? {
+				file: sessionFile, cwd, title: path.basename(sessionFile), empty: false, created: 0, modified: 0, size: 0,
+			});
+		}
+
 		const config = vscode.workspace.getConfiguration("omp");
 		const max = Math.max(1, config.get<number>("sessions.maxShown", 300));
 		const groupBy = config.get<string>("sessions.groupBy", "date");
 		const sortBy = config.get<string>("sessions.sortBy", "modified") === "created" ? "created" : "modified";
-		const open = this.tracker.openSessions();
 		const folders = vscode.workspace.workspaceFolders ?? [];
 		const limits = warnLimits();
 		const items: SessionItem[] = [];
-		for (const s of workspaceSessions(this.index)) {
-			const live = open.get(normPath(s.file));
-			// Open sessions always show, however old.
-			if (items.length >= max && !live) continue;
+		for (const [key, s] of sessions) {
+			const live = open.get(key);
+			const waiting = queued.has(key);
+			// Open and queued sessions always show, however old.
+			if (items.length >= max && !live && !waiting) continue;
 			// Sessions from a subfolder (worktrees, scratch dirs) show where they ran.
 			const folder = folders.find((f) => isWithin(s.cwd, f.uri.fsPath));
 			const rel = folder ? path.relative(folder.uri.fsPath, s.cwd) : s.cwd;
-			const state = live ? (live.launching ? "launching" : (live.state ?? "idle")) : undefined;
-			const group = this.groups.groupOf(s.id);
+			const state = live ? (live.launching ? "launching" : (live.state ?? "idle")) : waiting ? "queued" : undefined;
+			const group = s.id ? this.groups.groupOf(s.id) : undefined;
 			// With several roots, the row names its root, so sessions at two roots do not look alike.
 			const detail = folders.length > 1 ? folderLabel(folder, rel, folders.length) : rel;
 			const item: SessionItem = { file: s.file, id: s.id, title: s.title, detail, time: s[sortBy], cwd: s.cwd, state };
+			const launch = live && starting.get(live.key);
+			if (launch) {
+				item.launch = { key: launch.key, startedAt: launch.startedAt };
+				starting.delete(launch.key);
+			}
 			if (groupBy === "folder") item.folder = folderLabel(folder, rel, folders.length);
 			if (group) item.groupId = group.id;
 			// Opening a session un-archives it; until the tracker gets there, an open one lists as open.
-			if (!live && this.groups.isArchived(s.id)) item.archived = true;
-			const color = this.groups.colorOf(s.id);
+			if (s.id && !state && this.groups.isArchived(s.id)) item.archived = true;
+			const color = s.id ? this.groups.colorOf(s.id) : undefined;
 			if (color) item.color = color;
 			const warn = sessionWarnings({ size: s.size, memory: live && this.memory.of(s.file) }, limits);
 			if (warn.length) item.warn = warn;
 			items.push(item);
+		}
+		// A new conversation has no file yet. Also show starts outside the current session filters.
+		for (const { key, startedAt, cwd, sessionFile } of starting.values()) {
+			const info = sessionFile && this.index.find(sessionFile);
+			items.push({
+				file: sessionFile, title: info ? info.title : sessionFile ? path.basename(sessionFile) : "New session",
+				detail: cwd, cwd, time: startedAt, state: "launching", launch: { key, startedAt },
+			});
 		}
 		// The webview renders group members in list order, so hand it the manual order.
 		const ordered = this.groups.order(items, (s) => s.id);

@@ -6,9 +6,14 @@ import { ompEnv, ompExecutable } from "./config";
  * that is not a lease report.
  */
 export function anyHeld(stdout: string, ids: readonly string[]): boolean {
+	const held = heldIds(stdout);
+	return ids.some((id) => held.has(id));
+}
+
+function heldIds(stdout: string): Set<string> {
 	const held: unknown = JSON.parse(stdout).held;
 	if (!Array.isArray(held)) throw new Error("no held list");
-	return ids.some((id) => held.includes(id));
+	return new Set(held.filter((id): id is string => typeof id === "string"));
 }
 
 /**
@@ -16,10 +21,13 @@ export function anyHeld(stdout: string, ids: readonly string[]): boolean {
  * (`omp session lease`, omp 18.14.1+). False when omp cannot answer, as older ones cannot.
  */
 export function leaseHeld(ids: readonly string[]): Promise<boolean> {
-	if (!ids.length) return Promise.resolve(false);
-	return leaseReport(ids)
-		.then((stdout) => anyHeld(stdout, ids))
-		.catch(() => false);
+	return leasedSessionIds(ids).then((held) => ids.some((id) => held.has(id)));
+}
+
+/** Checks a batch of sessions with one omp invocation. */
+export function leasedSessionIds(ids: readonly string[]): Promise<ReadonlySet<string>> {
+	if (!ids.length) return Promise.resolve(new Set());
+	return leaseReport(ids).then(heldIds).catch(() => new Set<string>());
 }
 
 /**
