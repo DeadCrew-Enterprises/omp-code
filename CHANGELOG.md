@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.3
+
+- Sessions moved with `/move` keep their place, title, group, and openable file path even when the new home directory is outside the workspace. The hook now follows a session's session file and cwd when omp moves them without changing the session id, and the session index retries files read while they were being moved.
+- The workspace remembers the sessions it has shown or opened, so they stay in the sidebar after a `/move` outside its folders or after a workspace folder is removed; the association survives saving and reopening the workspace.
+- A terminal that closes before omp reports a session now logs its exit status and warns that omp may be missing or mid-upgrade (for example during a Homebrew upgrade).
+
 ## 0.2.2
 
 - The sidebar shows queued sessions as soon as workspace restore begins. Terminals open in the background and agents initialize in parallel while each session reports its status.

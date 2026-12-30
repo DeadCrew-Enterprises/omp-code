@@ -3,11 +3,12 @@ import * as path from "node:path";
 import { afterEach, test } from "node:test";
 import { setImmediate as immediate } from "node:timers/promises";
 import * as vscode from "vscode";
+import { SessionAssociations } from "../src/associations";
 import type { SessionIndex } from "../src/sessions";
 import { SessionGroups } from "../src/sessionGroups";
 import type { StartingSession, TerminalTracker } from "../src/tracker";
 import type { UsageService } from "../src/usage";
-import { OmpViewProvider } from "../src/views";
+import { OmpViewProvider, workspaceSessions } from "../src/views";
 
 const testing = (vscode as unknown as { __testing: { reset: () => void } }).__testing;
 afterEach(() => testing.reset());
@@ -22,7 +23,7 @@ let html = "";
 async function postedItems(
 	sessions: { id: string; cwd: string; size?: number }[],
 	archived: string[] = [],
-	options: { starts?: StartingSession[]; queued?: { cwd: string; sessionFile: string }[]; history?: Promise<void>; send?: (receive: (m: unknown) => void) => void; cancel?: (key: string) => void; focus?: (key: string) => void } = {},
+	options: { starts?: StartingSession[]; queued?: { cwd: string; sessionFile: string }[]; history?: Promise<void>; send?: (receive: (m: unknown) => void) => void; cancel?: (key: string) => void; focus?: (key: string) => void; store?: Map<string, unknown> } = {},
 ) {
 	const list = sessions.map((s) => ({ ...s, file: path.join(s.cwd, `${s.id}.jsonl`), title: s.id, empty: false, created: 1, modified: 1 }));
 	const index = { ensure: async () => options.history, list: () => list, find: (file: string) => list.find((s) => s.file === file), onDidChange: new vscode.EventEmitter<void>().event } as unknown as SessionIndex;
@@ -36,13 +37,15 @@ async function postedItems(
 		onDidChange: new vscode.EventEmitter<void>().event,
 	} as unknown as TerminalTracker;
 	const usage = { current: undefined, refresh: async () => {}, onDidChange: new vscode.EventEmitter<never>().event } as unknown as UsageService;
-	const store = new Map<string, unknown>();
-	const groups = new SessionGroups({
+	const store = options.store ?? new Map<string, unknown>();
+	const ctx = {
 		globalState: { get: () => undefined, update: async () => {} },
 		workspaceState: { get: (key: string) => store.get(key), update: async (key: string, value: unknown) => void store.set(key, value) },
-	} as unknown as vscode.ExtensionContext);
+	} as unknown as vscode.ExtensionContext;
+	const groups = new SessionGroups(ctx);
+	const associations = new SessionAssociations(ctx);
 	for (const id of archived) groups.archive(id);
-	const provider = new OmpViewProvider(index, tracker, usage, groups, () => {}, () => {}, noMemory, () => {});
+	const provider = new OmpViewProvider(index, tracker, usage, groups, associations, () => {}, () => {}, noMemory, () => {});
 	const posted: { type?: string; items?: { id?: string; detail: string; state?: string; archived?: boolean; launch?: Pick<StartingSession, "key" | "startedAt"> }[] }[] = [];
 	let receive: ((m: unknown) => void) | undefined;
 	const view = {
@@ -133,6 +136,36 @@ test("with several root folders a row names its root, so sessions at two roots d
 	);
 });
 
+test("a session created in a workspace folder stays listed after that folder is removed and the window reopens", async () => {
+	const folder = path.join(path.sep, "w", "api");
+	const other = path.join(path.sep, "w", "other");
+	const store = new Map<string, unknown>();
+	(vscode.workspace as unknown as { workspaceFolders: unknown[] }).workspaceFolders = [root(folder, 0)];
+	const before = await postedItems([{ id: "s1", cwd: path.join(folder, "pkg") }], [], { store });
+	assert.deepEqual(before.map((s) => s.id), ["s1"]);
+	// The folder is removed from the workspace; the session's home is no longer in it.
+	(vscode.workspace as unknown as { workspaceFolders: unknown[] }).workspaceFolders = [root(other, 0)];
+	const after = await postedItems([{ id: "s1", cwd: path.join(folder, "pkg") }], [], { store });
+	assert.deepEqual(after.map((s) => s.id), ["s1"]);
+	// Saving and reopening the workspace uses the same persisted workspace state.
+	const reopened = await postedItems([{ id: "s1", cwd: path.join(folder, "pkg") }], [], { store });
+	assert.deepEqual(reopened.map((s) => s.id), ["s1"]);
+});
+
+test("a session this workspace opened stays listed after omp moves it outside every folder", () => {
+	const api = path.join(path.sep, "w", "api");
+	(vscode.workspace as unknown as { workspaceFolders: unknown[] }).workspaceFolders = [root(api, 0)];
+	const list = [
+		{ id: "moved", file: path.join(path.sep, "elsewhere", "moved.jsonl"), cwd: path.join(path.sep, "elsewhere"), title: "Moved", empty: false, created: 1, modified: 2, size: 1 },
+		{ id: "other", file: path.join(path.sep, "elsewhere", "other.jsonl"), cwd: path.join(path.sep, "elsewhere"), title: "Other", empty: false, created: 1, modified: 1, size: 1 },
+	];
+	const index = { list: () => list, predecessors: () => [] } as unknown as SessionIndex;
+	assert.deepEqual(
+		workspaceSessions(index, new Set(["moved"])).map((s) => s.id),
+		["moved"],
+	);
+});
+
 test("with one root folder a row shows only the path under it", async () => {
 	const api = path.join(path.sep, "w", "api");
 	(vscode.workspace as unknown as { workspaceFolders: unknown[] }).workspaceFolders = [root(api, 0)];
@@ -146,14 +179,16 @@ test("a reloaded webview gets the session list again even when no session change
 	const tracker = { openSessions: () => new Map(), queuedSessions: () => new Map(), startingSessions: () => [], onDidChange: new vscode.EventEmitter<void>().event } as unknown as TerminalTracker;
 	const usage = { current: undefined, refresh: async () => {}, onDidChange: new vscode.EventEmitter<never>().event } as unknown as UsageService;
 	const store = new Map<string, unknown>();
-	const groups = new SessionGroups({
+	const ctx = {
 		globalState: { get: () => undefined, update: async () => {} },
 		workspaceState: {
 			get: (key: string) => store.get(key),
 			update: async (key: string, value: unknown) => void (value === undefined ? store.delete(key) : store.set(key, value)),
 		},
-	} as unknown as vscode.ExtensionContext);
-	const provider = new OmpViewProvider(index, tracker, usage, groups, () => {}, () => {}, noMemory, () => {});
+	} as unknown as vscode.ExtensionContext;
+	const groups = new SessionGroups(ctx);
+	const associations = new SessionAssociations(ctx);
+	const provider = new OmpViewProvider(index, tracker, usage, groups, associations, () => {}, () => {}, noMemory, () => {});
 	const posted: { type?: string }[] = [];
 	let receive: ((m: unknown) => void) | undefined;
 	let visibility: (() => void) | undefined;

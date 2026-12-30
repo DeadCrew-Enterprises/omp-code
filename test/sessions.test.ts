@@ -60,6 +60,23 @@ test("parseSession flags sessions with no prompt as empty and skips files that a
 	assert.equal(parse(""), null);
 });
 
+test("SessionIndex.find reparses a file whose earlier read had no session header", async () => {
+	const root = path.join(tmp, "retry");
+	const bucket = path.join(root, "-work-proj");
+	const file = writeFile(path.join(bucket, "moved.jsonl"), "not a session yet\n");
+	const index = new SessionIndex({ root, debounceMs: 50 });
+	try {
+		await index.ensure();
+		assert.equal(index.find(file), undefined);
+		// The file is rewritten in place before any watcher event arrives.
+		writeFile(file, sessionLines({ title: "Moved", id: "moved" }));
+		assert.equal(index.find(file)?.title, "Moved");
+		assert.deepEqual(index.list().map((s) => s.id), ["moved"]);
+	} finally {
+		index.dispose();
+	}
+});
+
 test("parseSession finds a first prompt cut off by the head limit", () => {
 	const long = "x".repeat(40 * 1024);
 	assert.equal(parse(sessionLines({ prompt: `start ${long}` }))?.title.slice(0, 7), "start x");

@@ -1,5 +1,6 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
+import { SessionAssociations } from "./associations";
 import { normPath, terminalMapDir } from "./config";
 import { SESSION_BADGES, SessionDecorations } from "./decorations";
 import { FocusRequestHandler } from "./focusRequests";
@@ -17,7 +18,7 @@ import { type SessionState, type StateChange, TerminalTracker } from "./tracker"
 import { Trimmer } from "./trimmer";
 import { UsageService } from "./usage";
 import { UsageMonitor } from "./usageMonitor";
-import { OmpViewProvider, workspaceSessions } from "./views";
+import { OmpViewProvider, workspaceMemberSessions, workspaceSessions } from "./views";
 
 /** Names for the five session colours, matching their square badges. */
 const SESSION_COLOR_LABEL: Record<string, string> = {
@@ -58,7 +59,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 	const index = new SessionIndex();
 	const usage = new UsageService();
 	const groups = new SessionGroups(context);
-	const tracker = new TerminalTracker(context, context.asAbsolutePath("out/hook/vscode-session-restore.js"), index, leasedSessionIds, groups);
+	const associations = new SessionAssociations(context);
+	associations.track(groups.knownSessionIds());
+	const tracker = new TerminalTracker(context, context.asAbsolutePath("out/hook/vscode-session-restore.js"), index, leasedSessionIds, groups, associations);
 
 	const newSession = async () => {
 		const config = vscode.workspace.getConfiguration("omp");
@@ -144,11 +147,26 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		tracker,
 		usage,
 		groups,
+		associations,
 		(cwd) => void (cwd ? tracker.open({ cwd }) : newSession()),
 		(id) => void groupActions(id),
 		memory,
 		(file) => details.show(file),
 	);
+
+	// Remember sessions that belong to the workspace folders now, so removing a folder (or
+	// omp moving a session out of it) never drops them from this workspace's sidebar.
+	const rememberWorkspaceSessions = () => {
+		if (!vscode.workspace.workspaceFolders?.length) return;
+		void index
+			.ensure()
+			.then(() => {
+				associations.track(workspaceMemberSessions(index).map((s) => s.id));
+				associations.remember();
+			})
+			.catch((err: unknown) => tracker.log.warn(`Could not remember workspace sessions: ${err instanceof Error ? err.message : String(err)}`));
+	};
+	rememberWorkspaceSessions();
 
 	/**
 	 * The palette as quick pick items, preceded by a reset entry. The picked item comes back so
@@ -204,7 +222,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 	const groupSessions = async (id: string): Promise<SessionInfo[]> => {
 		await index.ensure();
 		return groups.order(
-			workspaceSessions(index).filter((s) => groups.groupOf(s.id)?.id === id),
+			workspaceSessions(index, associations.all()).filter((s) => groups.groupOf(s.id)?.id === id),
 			(s) => s.id,
 		);
 	};
@@ -319,6 +337,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		// A colour, group membership, or name change re-colours the open tabs at once.
 		groups.onDidChange(() => decorations.refresh()),
 		tracker.onDidChangeState(notify),
+		vscode.workspace.onDidChangeWorkspaceFolders(() => rememberWorkspaceSessions()),
 		vscode.commands.registerCommand("omp.focusNextWaiting", focusNextWaiting),
 		vscode.window.registerWebviewViewProvider("omp.main", view),
 		registerTerminalCopy(tracker),
@@ -334,7 +353,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 			// The picker opens at once and shows a busy bar until the first scan finishes.
 			const picked = await vscode.window.showQuickPick<vscode.QuickPickItem & { session: SessionInfo }>(
 				index.ensure().then(() =>
-					workspaceSessions(index).map((s) => ({
+					workspaceSessions(index, associations.all()).map((s) => ({
 						label: s.title,
 						description: new Date(sortByCreated ? s.created : s.modified).toLocaleString(),
 						detail: s.cwd,
@@ -410,6 +429,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 			if (info) {
 				groups.unassign(info.id);
 				groups.unarchive(info.id);
+				associations.forget(info.id);
 			}
 			for (const target of [file, dir]) {
 				try {

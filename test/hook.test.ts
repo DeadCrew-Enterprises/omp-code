@@ -121,6 +121,35 @@ test("removes the record on a deliberate exit and keeps it when VS Code closes o
 	assert.equal(record(), undefined);
 });
 
+test("follows a /move that keeps the session id and changes its file and cwd", (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const moved = path.join(agentDir, "sessions", "-work-moved", "s.jsonl");
+	fs.mkdirSync(path.dirname(moved), { recursive: true });
+	let file = sessionFile;
+	let cwd = "C:\\work\\proj";
+	try {
+		setContext({
+			sessionManager: {
+				getSessionId: () => "sid",
+				getSessionFile: () => file,
+				getCwd: () => cwd,
+			},
+		});
+		publish(session());
+		emit("session_start");
+		assert.equal(record()?.sessionFile, sessionFile);
+		file = moved;
+		cwd = "C:\\work\\moved";
+		t.mock.timers.tick(300);
+		assert.equal(record()?.sessionFile, moved);
+		assert.equal(record()?.cwd, cwd);
+		assert.equal(record()?.sessionId, "sid");
+	} finally {
+		emit("session_shutdown");
+		setContext({});
+	}
+});
+
 test("reads the exit from the file the session moved to", () => {
 	const moved = path.join(path.dirname(sessionFile), "moved.jsonl");
 	publish(session());

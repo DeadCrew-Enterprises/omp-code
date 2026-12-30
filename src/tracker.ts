@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import * as vscode from "vscode";
+import type { SessionAssociations } from "./associations";
 import { agentDir, normPath, ompExecutable, terminalMapDir } from "./config";
 import { CANCEL_SUFFIX, REPLY_SUFFIX, REQUEST_SUFFIX } from "./hookProtocol";
 import type { SessionGroups } from "./sessionGroups";
@@ -152,8 +153,12 @@ export interface OpenSession {
 	launching: boolean;
 	/** Names the terminal's files in the map directory. */
 	key: string;
+	/** The session id the hook reported, or the resumed file's id. */
+	sessionId?: string;
 	/** The omp process, once it reported. */
 	pid?: number;
+	/** When this window launched the terminal, for listing an unparsed open session. */
+	launchedAt?: number;
 	/** Started by hand in a shell terminal: closing the terminal would end the shell too. */
 	byHand: boolean;
 }
@@ -379,6 +384,7 @@ export class TerminalTracker implements vscode.Disposable {
 		private readonly index: SessionIndex,
 		private readonly findLeased: (ids: readonly string[]) => Promise<ReadonlySet<string>> = leasedSessionIds,
 		private readonly groups?: SessionGroups,
+		private readonly associations?: SessionAssociations,
 	) {
 		this.places = new TerminalPlaces(() => vscode.Uri.file(ctx.asAbsolutePath("media/icon.png")));
 	}
@@ -666,7 +672,10 @@ export class TerminalTracker implements vscode.Disposable {
 		for (const t of this.tracked) {
 			if (!t.sessionFile) continue;
 			const session: OpenSession = { sessionFile: t.sessionFile, cwd: t.cwd, terminal: t.terminal, state: t.state, launching: !t.reported, key: t.key, byHand: t.key.startsWith(ADOPTED_PREFIX) };
+			const sessionId = t.sessionId ?? this.index.find(t.sessionFile)?.id;
+			if (sessionId) session.sessionId = sessionId;
 			if (t.pid !== undefined) session.pid = t.pid;
+			if (t.launchedAt !== undefined) session.launchedAt = t.launchedAt;
 			out.set(normPath(t.sessionFile), session);
 		}
 		return out;
@@ -954,6 +963,7 @@ export class TerminalTracker implements vscode.Disposable {
 		// Its group decides the tab's colour and editor group, so a resumed session rejoins it first.
 		this.rejoinGroup(opts.sessionFile);
 		const sessionId = opts.sessionFile ? this.index.find(opts.sessionFile)?.id : undefined;
+		if (sessionId) this.associations?.track([sessionId]);
 		const sessionGroup = sessionId ? this.groups?.groupOf(sessionId) : undefined;
 		const groupMode = cfg.get<string>("terminalTabGroup", "new");
 		const perGroup = cfg.get<boolean>("terminalTabsPerGroup", true);
@@ -1234,6 +1244,7 @@ export class TerminalTracker implements vscode.Disposable {
 		if (!entry.reported && entry.launchedAt !== undefined) this.log.info(`[${key.slice(0, 8)}] omp reported (${rec.state ?? "idle"}) ${this.since(entry)}`);
 		entry.reported = true;
 		entry.sessionId = typeof rec.sessionId === "string" && rec.sessionId ? rec.sessionId : undefined;
+		if (entry.sessionId) this.associations?.track([entry.sessionId]);
 		entry.pid = typeof rec.pid === "number" ? rec.pid : undefined;
 		const cwd = typeof rec.cwd === "string" ? rec.cwd : entry.cwd;
 		// Hooks older than state reporting write no state; treat those sessions as idle.
@@ -1270,9 +1281,11 @@ export class TerminalTracker implements vscode.Disposable {
 	 * {@link SessionGroups.rejoin}.
 	 */
 	private rejoinGroup(sessionFile: string | undefined): void {
-		if (!this.groups || !sessionFile) return;
+		if (!sessionFile) return;
 		const id = this.index.find(sessionFile)?.id;
 		if (!id) return;
+		this.associations?.track([id]);
+		if (!this.groups) return;
 		this.groups.unarchive(id);
 		this.groups.rejoin(id, this.index.predecessors(sessionFile));
 	}
@@ -1290,7 +1303,19 @@ export class TerminalTracker implements vscode.Disposable {
 			this.closing = true;
 			return;
 		}
-		this.log.info(`[${entry.key.slice(0, 8)}] closed (${terminal.exitStatus?.reason ?? "no exit status"}) ${entry.reported ? "" : this.since(entry)}`.trimEnd());
+		const code = terminal.exitStatus?.code;
+		this.log.info(`[${entry.key.slice(0, 8)}] closed (${terminal.exitStatus?.reason ?? "no exit status"}${code === undefined ? "" : `, code ${code}`}) ${entry.reported ? "" : this.since(entry)}`.trimEnd());
+		// An executable that is missing or mid-upgrade (e.g. Homebrew replacing `omp`) closes
+		// the terminal tab before omp can report or log anything. Surface that instead of a flash.
+		if (!entry.reported && entry.launchedAt !== undefined && Date.now() - entry.launchedAt < 5000 && !this.closing) {
+			const exe = ompExecutable();
+			this.log.warn(`[${entry.key.slice(0, 8)}] omp closed before reporting a session; check that ${exe} exists and is executable`);
+			void vscode.window
+				.showWarningMessage(`OMP session did not start: ${exe} exited before reporting. Check that omp is installed and up to date.`, "Show Output")
+				.then((choice) => {
+					if (choice) this.log.show(true);
+				});
+		}
 		this.pendingClose.set(
 			terminal,
 			setTimeout(() => {

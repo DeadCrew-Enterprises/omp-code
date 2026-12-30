@@ -5,10 +5,16 @@ import { CANCEL_SUFFIX, type CompactMethod, type ContextStats, type HookReply, t
 
 /** The parts of omp's extension context and API used here; older omp versions lack some. */
 export interface RequestContext {
+	cwd?: string;
 	getContextUsage?(): { tokens?: number | null; contextWindow?: number } | undefined;
 	getAsyncJobSnapshot?(): { running?: unknown[] } | null | undefined;
 	compact?(options: { mode: CompactMethod; signal: AbortSignal; suppressContinuation: boolean; onError(err: unknown): void }): Promise<void>;
-	sessionManager?: { getBranch?(): { type?: string; configured?: unknown }[] };
+	sessionManager?: {
+		getBranch?(): { type?: string; configured?: unknown }[];
+		getSessionId?(): string;
+		getSessionFile?(): string | undefined;
+		getCwd?(): string;
+	};
 }
 export interface RequestApi {
 	getThinkingLevel?(): string | undefined;

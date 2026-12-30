@@ -198,13 +198,15 @@ export class SessionIndex implements vscode.Disposable {
 			return this.cache.delete(key);
 		}
 		const cached = this.cache.get(key);
-		// A trimmed session keeps its time but not its size.
-		if (cached?.mtimeMs === mtimeMs && cached.size === size) return false;
+		// A trimmed session keeps its time but not its size. A cached null is retried:
+		// it may have been read while the file was being moved or rewritten.
+		if (cached?.info && cached.mtimeMs === mtimeMs && cached.size === size) return false;
 		let info: SessionInfo | null = null;
 		try {
 			info = parseSession(file, mtimeMs, size);
 		} catch {
-			// unreadable; retried on the next change
+			// Unreadable right now; keep no negative cache entry so the next read retries.
+			return this.cache.delete(key);
 		}
 		this.cache.set(key, { mtimeMs, size, info });
 		// A foreign file that stays foreign does not change what is listed.
@@ -298,13 +300,25 @@ export class SessionIndex implements vscode.Disposable {
 		this.sorted = this.all = undefined;
 	}
 
-	/** Metadata for one session file; parses it when it is not indexed (e.g. never listed). */
+	/**
+	 * Metadata for one session file; parses it when it is not indexed or was cached as
+	 * unreadable (e.g. while omp was moving it to a new bucket).
+	 */
 	find(file: string): SessionInfo | undefined {
-		const cached = this.cache.get(normPath(file));
-		if (cached) return cached.info ?? undefined;
+		const key = normPath(file);
+		const cached = this.cache.get(key);
+		if (cached?.info) return cached.info;
 		try {
 			const stat = fs.statSync(file);
-			return parseSession(file, stat.mtimeMs, stat.size) ?? undefined;
+			if (!stat.isFile()) return undefined;
+			const info = parseSession(file, stat.mtimeMs, stat.size);
+			if (!info) return undefined;
+			// A file outside the index is only read here; caching it would change list().
+			if (cached) {
+				this.cache.set(key, { mtimeMs: stat.mtimeMs, size: stat.size, info });
+				this.invalidate();
+			}
+			return info;
 		} catch {
 			return undefined;
 		}

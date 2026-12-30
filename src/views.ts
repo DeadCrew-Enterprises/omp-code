@@ -1,6 +1,7 @@
 import * as crypto from "node:crypto";
 import * as path from "node:path";
 import * as vscode from "vscode";
+import type { SessionAssociations } from "./associations";
 import { isWithin, normPath } from "./config";
 import type { MemoryMonitor } from "./memory";
 import type { SessionGroups } from "./sessionGroups";
@@ -315,7 +316,7 @@ function rowHtml(s, detail) {
 	const ctx = { webviewSection: "session", file: s.file, id: s.id, group: s.groupId || "", sessionOpen: !!s.state && s.state !== "queued", archived: !!s.archived, preventDefaultContextMenuItems: true };
 	const key = s.file || s.launch.key;
 	return '<div class="session-row"><button class="item" tabindex="-1" data-row-key="' + esc(key) + '"'
-		+ (s.file ? ' data-file="' + esc(s.file) + '"' : '')
+		+ (s.file ? ' data-file="' + esc(s.file) + '" data-cwd="' + esc(s.cwd) + '"' : '')
 		+ (s.id ? ' data-id="' + esc(s.id) + '" draggable="true" data-vscode-context="' + esc(JSON.stringify(ctx)) + '"' : '')
 		+ (s.launch ? ' data-launch-key="' + esc(s.launch.key) + '"' : '')
 		+ (s.state === "queued" ? ' aria-disabled="true"' : '')
@@ -433,7 +434,7 @@ list.addEventListener("click", e => {
 	const el = e.target.closest(".item");
 	if (el?.getAttribute("aria-disabled") === "true") return;
 	if (el?.dataset.launchKey) vscode.postMessage({ type: "focus-launch", key: el.dataset.launchKey });
-	else if (el?.dataset.file) vscode.postMessage({ type: "open", file: el.dataset.file });
+	else if (el?.dataset.file) vscode.postMessage({ type: "open", file: el.dataset.file, cwd: el.dataset.cwd });
 });
 list.addEventListener("keydown", e => {
 	const rows = navRows();
@@ -583,16 +584,30 @@ function folderLabel(folder: vscode.WorkspaceFolder | undefined, rel: string, ro
 }
 
 /**
- * The sessions to list: started in or under the open workspace folders or the same folders in
- * their repositories' other git worktrees (every session with scope "all" or when no folder is
- * open), empty ones only with showEmpty, newest first by sortBy.
+ * Sessions associated with the open workspace folders or their repositories' other git
+ * worktrees, plus any previously opened in this workspace even after omp moved their home
+ * directory elsewhere. Every session is in this list when no folder is open.
  */
-export function workspaceSessions(index: SessionIndex): SessionInfo[] {
+export function workspaceMemberSessions(index: SessionIndex, associated: ReadonlySet<string> = new Set()): SessionInfo[] {
+	const folders = vscode.workspace.workspaceFolders?.flatMap((f) => worktreeFolders(f.uri.fsPath)) ?? [];
+	return index.list().filter(
+		(s) =>
+			!folders.length ||
+			folders.some((f) => isWithin(s.cwd, f)) ||
+			associated.has(s.id) ||
+			(!!s.continuationOf && index.predecessors(s.file).some((id) => associated.has(id))),
+	);
+}
+
+/**
+ * The sessions to list: those associated with the workspace (every session with scope "all"),
+ * empty ones only with showEmpty, newest first by sortBy.
+ */
+export function workspaceSessions(index: SessionIndex, associated: ReadonlySet<string> = new Set()): SessionInfo[] {
 	const config = vscode.workspace.getConfiguration("omp");
 	const all = config.get<string>("sessions.scope", "workspace") === "all";
-	const folders = all ? [] : (vscode.workspace.workspaceFolders?.flatMap((f) => worktreeFolders(f.uri.fsPath)) ?? []);
 	const showEmpty = config.get<boolean>("sessions.showEmpty", false);
-	const sessions = index.list().filter((s) => (showEmpty || !s.empty) && (!folders.length || folders.some((f) => isWithin(s.cwd, f))));
+	const sessions = (all ? index.list() : workspaceMemberSessions(index, associated)).filter((s) => showEmpty || !s.empty);
 	// The index lists by modified time already.
 	if (config.get<string>("sessions.sortBy", "modified") === "created") sessions.sort((a, b) => b.created - a.created);
 	return sessions;
@@ -612,6 +627,7 @@ export class OmpViewProvider implements vscode.WebviewViewProvider, vscode.Dispo
 		private readonly tracker: TerminalTracker,
 		private readonly usage: UsageService,
 		private readonly groups: SessionGroups,
+		private readonly associations: SessionAssociations,
 		/** `cwd`: set when started from a folder group's header. */
 		private readonly onNew: (cwd?: string) => void,
 		/** Rename, colour, or delete a group, from its header's actions button. */
@@ -656,7 +672,7 @@ export class OmpViewProvider implements vscode.WebviewViewProvider, vscode.Dispo
 				this.refreshSessions(true);
 				void this.memory.refresh();
 			} else if (m?.type === "new") this.onNew(typeof m.cwd === "string" ? m.cwd : undefined);
-			else if (m?.type === "open" && typeof m.file === "string") this.open(m.file);
+			else if (m?.type === "open" && typeof m.file === "string") this.open(m.file, typeof m.cwd === "string" ? m.cwd : undefined);
 			else if (m?.type === "focus-launch" && typeof m.key === "string") this.tracker.focusLaunch(m.key);
 			else if (m?.type === "cancel-launch" && typeof m.key === "string") this.tracker.cancelLaunch(m.key);
 			else if (m?.type === "details" && typeof m.file === "string") this.onDetails(m.file);
@@ -724,19 +740,36 @@ export class OmpViewProvider implements vscode.WebviewViewProvider, vscode.Dispo
 		if (!this.historyReady && !this.lastSessions && !open.size && !queued.size && !starting.size) return;
 
 		// Live and queued sessions can be listed directly while the full history is still scanning.
+		const config = vscode.workspace.getConfiguration("omp");
+		const allSessions = config.get<string>("sessions.scope", "workspace") === "all";
 		const sessions = new Map<string, Omit<SessionInfo, "id"> & { id?: string }>();
+		const associated: (string | undefined)[] = [];
+		const hasFolders = !!vscode.workspace.workspaceFolders?.length;
 		if (this.historyReady) {
-			for (const session of workspaceSessions(this.index)) sessions.set(normPath(session.file), session);
+			for (const session of workspaceSessions(this.index, this.associations.all())) {
+				sessions.set(normPath(session.file), session);
+				if (!allSessions && hasFolders) associated.push(session.id);
+			}
 		}
 		for (const { sessionFile, cwd } of [...queued.values(), ...open.values()]) {
 			const key = normPath(sessionFile);
 			if (sessions.has(key)) continue;
-			sessions.set(key, this.index.find(sessionFile) ?? {
-				file: sessionFile, cwd, title: path.basename(sessionFile), empty: false, created: 0, modified: 0, size: 0,
-			});
+			const live = open.get(key);
+			const info = this.index.find(sessionFile);
+			const session = info ?? {
+				file: sessionFile,
+				...(live?.sessionId ? { id: live.sessionId } : {}),
+				cwd: live?.cwd || cwd,
+				title: live?.sessionId ? `Session ${live.sessionId.slice(0, 8)}` : "Session file unavailable",
+				empty: false,
+				created: live?.launchedAt ?? Date.now(),
+				modified: live?.launchedAt ?? Date.now(),
+				size: 0,
+			};
+			sessions.set(key, session);
+			associated.push(session.id);
 		}
-
-		const config = vscode.workspace.getConfiguration("omp");
+		this.associations.track(associated);
 		const max = Math.max(1, config.get<number>("sessions.maxShown", 300));
 		const groupBy = config.get<string>("sessions.groupBy", "date");
 		const sortBy = config.get<string>("sessions.sortBy", "modified") === "created" ? "created" : "modified";
@@ -800,9 +833,9 @@ export class OmpViewProvider implements vscode.WebviewViewProvider, vscode.Dispo
 		this.groups.reorder(ids);
 	}
 
-	private open(file: string): void {
+	private open(file: string, cwd?: string): void {
 		const info = this.index.find(file);
-		void this.tracker.open({ sessionFile: file, cwd: info?.cwd });
+		void this.tracker.open({ sessionFile: file, cwd: info?.cwd ?? cwd });
 	}
 
 	dispose(): void {

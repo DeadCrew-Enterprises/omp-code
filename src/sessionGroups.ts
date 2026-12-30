@@ -194,6 +194,12 @@ export class SessionGroups implements vscode.Disposable {
 		return this.load().groups;
 	}
 
+	/** Session ids this workspace already tracks: in a group or archived. */
+	knownSessionIds(): ReadonlySet<string> {
+		const state = this.load();
+		return new Set([...Object.keys(state.members), ...state.archived]);
+	}
+
 	group(id: string | undefined): SessionGroup | undefined {
 		return id ? this.load().groups.find((g) => g.id === id) : undefined;
 	}

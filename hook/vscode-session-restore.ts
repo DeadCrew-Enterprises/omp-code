@@ -236,12 +236,48 @@ function safely(fn: () => void): void {
 export default function (pi: TitleApi): void {
 	// First, so the core's state is current inside this file's own handlers.
 	const core = startSessionCore(pi);
-	core.onState((state) => safely(() => write(state)));
-
 	// The tab title text: omp's own label without the brand prefix, which the OMP icon replaces,
 	// and abbreviated while the terminal is unfocused so more tabs fit the same row.
 	let titleContext: TitleContext | undefined;
 	let titleTimer: NodeJS.Timeout | undefined;
+	/** Identity last written to the terminal record, to notice a `/move` the core did not publish. */
+	let writtenIdentity = "";
+	const identityOf = (state: SessionStateV1): string => `${state.sessionId}\0${state.sessionFile ?? ""}\0${state.cwd}`;
+	/**
+	 * The core's state with the session's current file, id, and cwd from omp's session
+	 * manager. `/move` changes them without changing the session id, and the core only
+	 * publishes when the id changes, so the record would otherwise keep the old bucket.
+	 */
+	const sessionState = (): SessionStateV1 | undefined => {
+		const state = core.state();
+		if (!state) return undefined;
+		const current = { ...state };
+		try {
+			const manager = titleContext?.sessionManager;
+			const id = manager?.getSessionId?.();
+			if (typeof id === "string" && id) current.sessionId = id;
+			const file = manager?.getSessionFile?.();
+			if (typeof file === "string" && file) current.sessionFile = file;
+			const cwd = manager?.getCwd?.() ?? titleContext?.cwd;
+			if (typeof cwd === "string" && cwd) current.cwd = cwd;
+		} catch {
+			// Older omp or a closing session: keep what the core reported.
+		}
+		return current;
+	};
+	const writeCurrent = (): void => {
+		const state = sessionState();
+		if (!state) return;
+		write(state);
+		writtenIdentity = identityOf(state);
+	};
+	const followMove = (): void => {
+		const state = sessionState();
+		if (!state || identityOf(state) === writtenIdentity) return;
+		write(state);
+		writtenIdentity = identityOf(state);
+	};
+	core.onState(() => safely(writeCurrent));
 	/** The omp terminal key the extension last reported as focused; absent when it cannot tell. */
 	const focusedKey = (): string | undefined => {
 		const target = targetOf(core.state());
@@ -257,7 +293,7 @@ export default function (pi: TitleApi): void {
 	};
 	const applyTitle = (): void => {
 		if (process.env[BARE_TITLE_ENV] !== "1") return;
-		const state = core.state();
+		const state = sessionState();
 		const terminal = state?.terminal;
 		if (!state || !terminal) return;
 		const name = pi.getSessionName?.()?.trim() || state.cwd.split(/[\\/]/).filter(Boolean).pop();
@@ -275,7 +311,7 @@ export default function (pi: TitleApi): void {
 	// A window that crashed takes its extension host with it but leaves the pty host running.
 	// Exiting here frees the session so the next window resumes it by id instead of forking.
 	const exitWithWindow = (since: number): void => {
-		const target = targetOf(core.state());
+		const target = targetOf(sessionState());
 		if (!target) return;
 		const key = path.basename(target.file, ".json");
 		let mtimeMs: number;
@@ -297,7 +333,7 @@ export default function (pi: TitleApi): void {
 		},
 	);
 	const answerRequests = (): void => {
-		const target = targetOf(core.state());
+		const target = targetOf(sessionState());
 		if (target) requests.poll(target.file.slice(0, -".json".length));
 	};
 	// omp loads extensions concurrently and starts the session in those already loaded. When
@@ -305,14 +341,15 @@ export default function (pi: TitleApi): void {
 	// subscribes, this file's own session_start, which omp still sends it, writes that state.
 	pi.on("session_start", (_event: unknown, ctx: TitleContext) => {
 		subagentTasks.clear();
-		safely(() => write(core.state()));
 		titleContext = ctx;
+		safely(writeCurrent);
 		safely(applyTitle);
 		if (!titleTimer) {
 			const awakeSince = awakeClock();
 			titleTimer = setInterval(() => {
 				// Every tick, so the first one after a wake sees the gap.
 				const since = awakeSince();
+				safely(followMove);
 				safely(applyTitle);
 				safely(() => exitWithWindow(since));
 				safely(answerRequests);
@@ -324,13 +361,13 @@ export default function (pi: TitleApi): void {
 		const call = event as { toolName?: unknown; toolCallId?: unknown };
 		if (call?.toolName !== "task" || call.toolCallId === undefined) return;
 		subagentTasks.add(String(call.toolCallId));
-		safely(() => write(core.state()));
+		safely(writeCurrent);
 	};
 	pi.on("tool_call", taskStarted);
 	pi.on("tool_result", (event: unknown) => {
 		const call = event as { toolCallId?: unknown };
 		if (call?.toolCallId === undefined || !subagentTasks.delete(String(call.toolCallId))) return;
-		safely(() => write(core.state()));
+		safely(writeCurrent);
 	});
 	// A new agent run or session starts without the old tasks, whatever their results did.
 	const dropTasks = (): void => void subagentTasks.clear();
@@ -338,6 +375,7 @@ export default function (pi: TitleApi): void {
 	pi.on("session_switch", (_event: unknown, ctx: TitleContext) => {
 		dropTasks();
 		titleContext = ctx;
+		safely(writeCurrent);
 	});
 	pi.on("session_clear", dropTasks);
 	pi.on("session_branch", dropTasks);
@@ -345,6 +383,8 @@ export default function (pi: TitleApi): void {
 	pi.on("session_shutdown", () => {
 		if (titleTimer) clearInterval(titleTimer);
 		titleTimer = undefined;
-		safely(() => forget(core.state()));
+		safely(() => forget(sessionState()));
+		titleContext = undefined;
+		writtenIdentity = "";
 	});
 }
