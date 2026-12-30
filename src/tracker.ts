@@ -425,6 +425,7 @@ export class TerminalTracker implements vscode.Disposable {
 			}
 			this.lastBeatAt = now;
 			this.beat();
+			this.syncMovedSessions();
 			// A window that died moments before this one started still had a fresh heartbeat.
 			if (++this.beats % REAP_EVERY_BEATS === 0) void this.reapAndRestore();
 		}, HEARTBEAT_MS);
@@ -437,6 +438,8 @@ export class TerminalTracker implements vscode.Disposable {
 			}),
 			vscode.window.onDidCloseTerminal((t) => this.onClose(t)),
 		);
+		const indexChanged = this.index.onDidChange?.(() => this.syncMovedSessions());
+		if (indexChanged) this.disposables.push(indexChanged);
 		try {
 			this.watcher = fs.watch(dir, (_event, name) => {
 				if (name && String(name).endsWith(".json")) this.applyMapFile(path.join(dir, String(name)));
@@ -666,17 +669,43 @@ export class TerminalTracker implements vscode.Disposable {
 		if (moved) this.save();
 	}
 
+	/** The session's live file and cwd, following a `/move` by id when an older hook reports the old path. */
+	private currentSession(entry: Tracked): { file?: string; cwd: string } {
+		const moved = entry.sessionId ? this.index.findById?.(entry.sessionId) : undefined;
+		if (moved && (normPath(moved.file) !== normPath(entry.sessionFile ?? "") || moved.cwd !== entry.cwd)) return { file: moved.file, cwd: moved.cwd };
+		return { file: entry.sessionFile, cwd: entry.cwd };
+	}
+
+	/** Updates terminals whose session file omp moved while their older hook still reports the old path. */
+	private syncMovedSessions(): void {
+		let changed = false;
+		for (const entry of this.tracked) {
+			if (!entry.sessionId) continue;
+			const current = this.currentSession(entry);
+			if (current.file === entry.sessionFile && current.cwd === entry.cwd) continue;
+			this.log.info(`[${entry.key.slice(0, 8)}] session moved to ${current.file ?? "(none)"}`);
+			entry.sessionFile = current.file;
+			entry.cwd = current.cwd;
+			if (current.file) this.rejoinGroup(current.file);
+			changed = true;
+		}
+		if (!changed) return;
+		this.save();
+		this.changed.fire();
+	}
+
 	/** Session file (normalized) -> terminal and state, for every open omp terminal. */
 	openSessions(): Map<string, OpenSession> {
 		const out = new Map<string, OpenSession>();
 		for (const t of this.tracked) {
-			if (!t.sessionFile) continue;
-			const session: OpenSession = { sessionFile: t.sessionFile, cwd: t.cwd, terminal: t.terminal, state: t.state, launching: !t.reported, key: t.key, byHand: t.key.startsWith(ADOPTED_PREFIX) };
-			const sessionId = t.sessionId ?? this.index.find(t.sessionFile)?.id;
+			const current = this.currentSession(t);
+			if (!current.file) continue;
+			const session: OpenSession = { sessionFile: current.file, cwd: current.cwd, terminal: t.terminal, state: t.state, launching: !t.reported, key: t.key, byHand: t.key.startsWith(ADOPTED_PREFIX) };
+			const sessionId = t.sessionId ?? this.index.find(current.file)?.id;
 			if (sessionId) session.sessionId = sessionId;
 			if (t.pid !== undefined) session.pid = t.pid;
 			if (t.launchedAt !== undefined) session.launchedAt = t.launchedAt;
-			out.set(normPath(t.sessionFile), session);
+			out.set(normPath(current.file), session);
 		}
 		return out;
 	}
@@ -751,6 +780,7 @@ export class TerminalTracker implements vscode.Disposable {
 	 * to spawn its terminal before the next one opens. A held session asks first.
 	 */
 	async openAll(sessions: readonly { sessionFile: string; cwd?: string }[]): Promise<void> {
+		this.syncMovedSessions();
 		for (const s of sessions) {
 			if (this.isLocked(s.sessionFile) || this.running(s.sessionFile) || !(await this.confirmResume(s.sessionFile))) continue;
 			const terminal = await this.launch({ sessionFile: s.sessionFile, cwd: s.cwd });
@@ -887,6 +917,7 @@ export class TerminalTracker implements vscode.Disposable {
 	}
 
 	async open(opts: LaunchOptions): Promise<void> {
+		this.syncMovedSessions();
 		if (opts.sessionFile && this.isLocked(opts.sessionFile)) {
 			void vscode.window.showInformationMessage("This session is being cleaned up. It can be opened once that is done.");
 			return;
@@ -939,6 +970,10 @@ export class TerminalTracker implements vscode.Disposable {
 		const open = this.openSessions();
 		const direct = open.get(normPath(sessionFile));
 		if (direct) return direct;
+		const id = this.index.find(sessionFile)?.id;
+		if (id) {
+			for (const found of open.values()) if (found.sessionId === id) return found;
+		}
 		for (const copy of this.index.continuations(sessionFile)) {
 			const found = open.get(normPath(copy.file));
 			if (found) return found;
@@ -1246,16 +1281,26 @@ export class TerminalTracker implements vscode.Disposable {
 		entry.sessionId = typeof rec.sessionId === "string" && rec.sessionId ? rec.sessionId : undefined;
 		if (entry.sessionId) this.associations?.track([entry.sessionId]);
 		entry.pid = typeof rec.pid === "number" ? rec.pid : undefined;
-		const cwd = typeof rec.cwd === "string" ? rec.cwd : entry.cwd;
+		let sessionFile = rec.sessionFile;
+		let cwd = typeof rec.cwd === "string" ? rec.cwd : entry.cwd;
+		// Older hooks keep reporting the moved session's previous file: follow the live file by id.
+		const indexed = entry.sessionId ? this.index.findById?.(entry.sessionId) : undefined;
+		if (indexed) {
+			const recorded = this.index.find(rec.sessionFile);
+			if (!recorded || recorded.id !== entry.sessionId || indexed.modified >= recorded.modified) {
+				sessionFile = indexed.file;
+				cwd = indexed.cwd;
+			}
+		}
 		// Hooks older than state reporting write no state; treat those sessions as idle.
 		const state = (rec.state && STATES.includes(rec.state) ? rec.state : "idle") as SessionState;
 		const previous = entry.state;
-		const moved = entry.sessionFile !== rec.sessionFile || entry.cwd !== cwd;
+		const moved = entry.sessionFile !== sessionFile || entry.cwd !== cwd;
 		if (!moved && previous === state) return;
-		entry.sessionFile = rec.sessionFile;
+		entry.sessionFile = sessionFile;
 		entry.cwd = cwd;
 		// A resumed session, or the new file omp moved a conversation to, takes its group back.
-		if (moved) this.rejoinGroup(rec.sessionFile);
+		if (moved) this.rejoinGroup(sessionFile);
 
 		// Working time spans both busy states: processing, and waiting on subagents.
 		let workedMs: number | undefined;
@@ -1270,7 +1315,7 @@ export class TerminalTracker implements vscode.Disposable {
 		if (moved) this.save();
 		this.changed.fire();
 		if (previous !== state) {
-			const change: StateChange = { sessionFile: rec.sessionFile, terminal: entry.terminal, previous, state };
+			const change: StateChange = { sessionFile, terminal: entry.terminal, previous, state };
 			if (workedMs !== undefined) change.workedMs = workedMs;
 			this.stateChanged.fire(change);
 		}

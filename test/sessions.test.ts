@@ -77,6 +77,21 @@ test("SessionIndex.find reparses a file whose earlier read had no session header
 	}
 });
 
+test("SessionIndex.findById follows a session moved to a new bucket", async () => {
+	const root = path.join(tmp, "moved");
+	const oldFile = writeFile(path.join(root, "-code-booty", "talk.jsonl"), sessionLines({ title: "Moved", id: "moved-id", prompt: "hi" }));
+	const newFile = writeFile(path.join(root, "-code-worktrees", "talk.jsonl"), sessionLines({ title: "Moved", id: "moved-id", prompt: "hi" }));
+	fs.utimesSync(oldFile, new Date(1_000_000), new Date(1_000_000));
+	fs.utimesSync(newFile, new Date(2_000_000), new Date(2_000_000));
+	const index = new SessionIndex({ root, debounceMs: 50 });
+	try {
+		await index.ensure();
+		assert.equal(index.findById("moved-id")?.file, newFile);
+	} finally {
+		index.dispose();
+	}
+});
+
 test("parseSession finds a first prompt cut off by the head limit", () => {
 	const long = "x".repeat(40 * 1024);
 	assert.equal(parse(sessionLines({ prompt: `start ${long}` }))?.title.slice(0, 7), "start x");

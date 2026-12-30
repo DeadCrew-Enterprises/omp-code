@@ -121,6 +121,8 @@ export class SessionIndex implements vscode.Disposable {
 	private sorted: SessionInfo[] | undefined;
 	/** Every scanned session, superseded ones included; `continuations` walks this. */
 	private all: SessionInfo[] | undefined;
+	/** Each session id -> its newest file, so a `/move` can be followed by id. */
+	private byId: Map<string, SessionInfo> | undefined;
 	/** The first full scan; set once `ensure()` is called. */
 	private scanned: Promise<void> | undefined;
 	// Scans and flushes run one at a time, so a rescan never races the first scan.
@@ -292,12 +294,24 @@ export class SessionIndex implements vscode.Disposable {
 		for (const { info } of this.cache.values()) if (info) all.push(info);
 		all.sort((a, b) => b.modified - a.modified);
 		this.all = all;
+		const byId = new Map<string, SessionInfo>();
+		for (const s of all) {
+			const previous = byId.get(s.id);
+			if (!previous || s.modified > previous.modified) byId.set(s.id, s);
+		}
+		this.byId = byId;
 		const continued = new Set(all.map((s) => s.continuationOf));
 		this.sorted = all.filter((s) => !continued.has(s.id));
 	}
 
 	private invalidate(): void {
-		this.sorted = this.all = undefined;
+		this.sorted = this.all = this.byId = undefined;
+	}
+
+	/** The newest file for a session id, even when the session moved to another bucket (`/move`). */
+	findById(id: string): SessionInfo | undefined {
+		if (!this.all || !this.byId) this.rebuild();
+		return this.byId?.get(id);
 	}
 
 	/**

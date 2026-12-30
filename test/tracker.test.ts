@@ -195,6 +195,53 @@ test("terminalOf finds an open omp terminal by the session id or the omp pid its
 	}
 });
 
+test("an older hook reporting the old file after /move is followed by session id", async () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-tracker-"));
+	try {
+		const id = "01a25e79-863d-71f2-a29a-7049f80e7a10";
+		const oldFile = "C:\\s\\booty\\booty-arch-common.jsonl";
+		const newFile = "C:\\s\\booty-worktrees\\booty-arch-common.jsonl";
+		const oldInfo = { file: oldFile, id, cwd: "C:\\booty", modified: 1000 } as SessionInfo;
+		const newInfo = { file: newFile, id, cwd: "C:\\booty-worktrees", modified: 2000 } as SessionInfo;
+		let moved = false;
+		const movedIndex = {
+			find: (file: string) => (!moved && file === oldFile ? oldInfo : moved && file === newFile ? newInfo : undefined),
+			findById: (sessionId: string) => (sessionId === id ? (moved ? newInfo : oldInfo) : undefined),
+			continuations: () => [],
+			predecessors: () => [],
+		} as unknown as SessionIndex;
+		const updates: unknown[] = [];
+		const ctx = {
+			workspaceState: {
+				get: () => [],
+				update: async (_key: string, value: unknown) => void updates.push(value),
+			},
+		} as unknown as vscode.ExtensionContext;
+		const t = new TerminalTracker(ctx, "hook.ts", movedIndex);
+		const inner = t as unknown as { track(terminal: vscode.Terminal, key: string, cwd: string): void; applyMapFile(file: string): void };
+		let shown = 0;
+		const terminal = { name: "booty-arch-common", show: () => shown++ } as unknown as vscode.Terminal;
+		inner.track(terminal, "old-hook", "C:\\booty");
+		const mapFile = path.join(dir, "old-hook.json");
+		fs.writeFileSync(mapFile, JSON.stringify({ pid: process.pid, sessionFile: oldFile, cwd: "C:\\booty", sessionId: id, state: "idle" }));
+		inner.applyMapFile(mapFile);
+
+		moved = true;
+		const open = t.openSessions();
+		assert.equal(open.has(normPath(oldFile)), false, "the old file is no longer the open session");
+		assert.equal(open.get(normPath(newFile))?.sessionId, id);
+		assert.equal(open.get(normPath(newFile))?.cwd, "C:\\booty-worktrees");
+
+		await t.open({ sessionFile: newFile, cwd: "C:\\booty-worktrees" });
+		assert.equal(shown, 1, "the live terminal is focused");
+		assert.equal(prompts.length, 0, "no lease prompt for a session this window already owns");
+		assert.equal(testing.terminals.length, 0, "nothing was launched");
+		assert.ok(updates.some((u) => Array.isArray(u) && u.some((s) => (s as { sessionFile?: string }).sessionFile === newFile)), "the moved file is saved as open");
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 test("orphanedOmp finds sessions whose window stopped beating, not fresh, hand-started, or dead ones", () => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-orphans-"));
 	const now = Date.now();
