@@ -33,17 +33,7 @@ jobs:
       - name: Publish to Visual Studio Marketplace
         run: npx vsce publish --oidc --skip-duplicate --packagePath "omp-code-${GITHUB_REF_NAME#v}.vsix"
       - name: Publish to Open VSX
-        env:
-          # Bootstrap token for the first release or a pending namespace; once
-          # the trusted publisher is registered, remove the secret so OIDC is used.
-          OVSX_PAT: ${{ secrets.OVSX_PAT }}
-        run: |
-          vsix="omp-code-${GITHUB_REF_NAME#v}.vsix"
-          if [ -n "$OVSX_PAT" ]; then
-            npx ovsx publish "$vsix" --skip-duplicate
-          else
-            npx ovsx publish "$vsix" --trusted-publishing --skip-duplicate
-          fi
+        run: npx ovsx publish "omp-code-${GITHUB_REF_NAME#v}.vsix" --trusted-publishing --skip-duplicate
       - name: Create the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
