@@ -1,0 +1,42 @@
+{
+  "name": "@deadcrew/omp-session-core",
+  "version": "0.1.6",
+  "description": "Shared per-session state for oh-my-pi extensions: one provider per event bus, elected by version.",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/DeadCrew-Enterprises/omp-code/tree/main/packages/omp-session-core"
+  },
+  "keywords": [
+    "oh-my-pi",
+    "omp",
+    "extension",
+    "terminal-focus"
+  ],
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "build": "bun build src/index.ts --target bun --format esm --outfile dist/index.js && tsc -p tsconfig.build.json",
+    "test": "tsc --noEmit && bun test",
+    "consumer": "bun scripts/consumer.ts",
+    "e2e": "node scripts/e2e-omp.cjs"
+  },
+  "trustedDependencies": [],
+  "devDependencies": {
+    "@oh-my-pi/pi-coding-agent": "19.8.6",
+    "@types/bun": "latest",
+    "node-pty": "1.1.0",
+    "typescript": "^5.9.0"
+  }
+}
