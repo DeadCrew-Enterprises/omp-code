@@ -10,7 +10,7 @@ import type { StartingSession, TerminalTracker } from "../src/tracker";
 import type { UsageService } from "../src/usage";
 import { OmpViewProvider, workspaceSessions } from "../src/views";
 
-const testing = (vscode as unknown as { __testing: { reset: () => void } }).__testing;
+const testing = (vscode as unknown as { __testing: { reset: () => void; values: Map<string, unknown> } }).__testing;
 afterEach(() => testing.reset());
 
 /** No session's memory is known. */
@@ -26,7 +26,7 @@ async function postedItems(
 	options: { starts?: StartingSession[]; queued?: { cwd: string; sessionFile: string }[]; history?: Promise<void>; send?: (receive: (m: unknown) => void) => void; cancel?: (key: string) => void; focus?: (key: string) => void; store?: Map<string, unknown> } = {},
 ) {
 	const list = sessions.map((s) => ({ ...s, file: path.join(s.cwd, `${s.id}.jsonl`), title: s.id, empty: false, created: 1, modified: 1 }));
-	const index = { ensure: async () => options.history, list: () => list, find: (file: string) => list.find((s) => s.file === file), onDidChange: new vscode.EventEmitter<void>().event } as unknown as SessionIndex;
+	const index = { ensure: async () => options.history, ready: async () => options.history, list: () => list, find: (file: string) => list.find((s) => s.file === file), onDidChange: new vscode.EventEmitter<void>().event } as unknown as SessionIndex;
 	const starts = options.starts ?? [];
 	const tracker = {
 		openSessions: () => new Map(starts.flatMap((s) => s.sessionFile ? [[s.sessionFile, { ...s, launching: true }]] : [])),
@@ -73,6 +73,13 @@ async function postedItems(
 		provider.dispose();
 	}
 }
+
+test("the webview script parses", async () => {
+	await postedItems([{ id: "a", cwd: path.join(path.sep, "w") }]);
+	const script = /<script[^>]*>([\s\S]*)<\/script>/.exec(html)?.[1];
+	assert.ok(script, "webview has a script");
+	assert.doesNotThrow(() => new Function(script));
+});
 
 test("a row warns about a large session file without its size, which changes all the time", async () => {
 	const items = (await postedItems([{ id: "a", cwd: "/w", size: 251 * 1024 * 1024 }, { id: "b", cwd: "/w", size: 5 }])) as { id: string; warn?: string[] }[];
@@ -152,6 +159,25 @@ test("a session created in a workspace folder stays listed after that folder is 
 	assert.deepEqual(reopened.map((s) => s.id), ["s1"]);
 });
 
+test("hidePrompts drops closed sessions whose first prompt matches, but never an open one", () => {
+	const folder = vscode.Uri.file(path.join(path.sep, "w"));
+	(vscode.workspace as unknown as { workspaceFolders: unknown[] }).workspaceFolders = [{ uri: folder, name: "w", index: 0 }];
+	const shown = { id: "shown", file: path.join(folder.fsPath, "shown.jsonl"), cwd: folder.fsPath, title: "Shown", prompt: "fix login", empty: false, created: 1, modified: 2, size: 1 };
+	const hidden = { id: "hidden", file: path.join(folder.fsPath, "hidden.jsonl"), cwd: folder.fsPath, title: "Relay", prompt: "RELAY CONTEXT: task", empty: false, created: 1, modified: 1, size: 1 };
+	const index = { list: () => [shown, hidden], predecessors: () => [] } as unknown as SessionIndex;
+	testing.values.set("omp.sessions.hidePrompts", ["^RELAY CONTEXT: ", "not a regex ("]);
+	try {
+		assert.deepEqual(workspaceSessions(index).map((s) => s.id), ["shown"]);
+		assert.deepEqual(
+			workspaceSessions(index, new Set(), new Map([[hidden.file, {}]])).map((s) => s.id),
+			["shown", "hidden"],
+			"an open session stays visible",
+		);
+	} finally {
+		testing.values.delete("omp.sessions.hidePrompts");
+	}
+});
+
 test("a session this workspace opened stays listed after omp moves it outside every folder", () => {
 	const api = path.join(path.sep, "w", "api");
 	(vscode.workspace as unknown as { workspaceFolders: unknown[] }).workspaceFolders = [root(api, 0)];
@@ -175,7 +201,7 @@ test("with one root folder a row shows only the path under it", async () => {
 
 test("a reloaded webview gets the session list again even when no session changed", async () => {
 	const session = { id: "s1", file: "/w/a.jsonl", cwd: "/w", title: "A", empty: false, created: 1, modified: 1 };
-	const index = { ensure: async () => {}, list: () => [session], onDidChange: new vscode.EventEmitter<void>().event } as unknown as SessionIndex;
+	const index = { ensure: async () => {}, ready: async () => {}, list: () => [session], onDidChange: new vscode.EventEmitter<void>().event } as unknown as SessionIndex;
 	const tracker = { openSessions: () => new Map(), queuedSessions: () => new Map(), startingSessions: () => [], onDidChange: new vscode.EventEmitter<void>().event } as unknown as TerminalTracker;
 	const usage = { current: undefined, refresh: async () => {}, onDidChange: new vscode.EventEmitter<never>().event } as unknown as UsageService;
 	const store = new Map<string, unknown>();

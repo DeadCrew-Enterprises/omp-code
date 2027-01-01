@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { after, beforeEach, test } from "node:test";
-import type { SessionStateV1 } from "@mystravil/omp-session-core";
+import type { SessionStateV1 } from "../packages/omp-session-core/src/index";
 import { emit, pi, publish, publishedEarlier, setContext, setSessionName } from "./fake-core";
 import hook, { abbreviateTitle, awakeClock, BARE_TITLE_ENV, ellipsisTitle, heartbeatExpired, TITLE_COLLAPSE_ENV } from "../hook/vscode-session-restore";
 
@@ -46,6 +46,11 @@ test("reports session, cwd, and terminal under the terminal key", () => {
 	assert.equal(rec?.ppid, 4241);
 	assert.equal(rec?.terminalId, "test-terminal");
 	assert.equal(rec?.state, "idle");
+});
+
+test("reports the parent of omp's restart launcher on Windows", () => {
+	publish(session({ terminal: { ...terminal, launcherPpid: 4200 } }));
+	assert.equal(record()?.launcherPpid, 4200);
 });
 
 test("reports busy as working, and any wait on the user as waiting", () => {
@@ -119,6 +124,12 @@ test("removes the record on a deliberate exit and keeps it when VS Code closes o
 	exitWith(sessionFile, { kind: "exit" });
 	emit("session_shutdown");
 	assert.equal(record(), undefined);
+});
+
+test("removes the record on exit when the session file is already gone", () => {
+	publish(session({ sessionFile: path.join(agentDir, "sessions", "-work-proj", "missing.jsonl") }));
+	emit("session_shutdown");
+	assert.equal(record(), undefined, "nothing to restore, so the record is dropped");
 });
 
 test("follows a /move that keeps the session id and changes its file and cwd", (t) => {

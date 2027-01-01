@@ -6,7 +6,7 @@ import { SESSION_BADGES, SessionDecorations } from "./decorations";
 import { FocusRequestHandler } from "./focusRequests";
 import { HookClient } from "./hookClient";
 import { LaunchRequestHandler } from "./launchRequests";
-import { leaseHeld, leasedSessionIds, sessionFree } from "./lease";
+import { leaseState, leasedSessionIds, sessionFree } from "./lease";
 import { SessionMaintenance } from "./maintenance";
 import { MemoryMonitor } from "./memory";
 import { SessionDetails } from "./sessionDetails";
@@ -14,11 +14,11 @@ import { colorLabel, GROUP_COLORS, SESSION_COLORS, SessionGroups } from "./sessi
 import { SessionIndex, type SessionInfo } from "./sessions";
 import { systemNotify } from "./systemNotify";
 import { registerTerminalCopy } from "./terminalCopy";
-import { type SessionState, type StateChange, TerminalTracker } from "./tracker";
+import { type SessionCrash, type SessionState, type StateChange, TerminalTracker } from "./tracker";
 import { Trimmer } from "./trimmer";
 import { UsageService } from "./usage";
 import { UsageMonitor } from "./usageMonitor";
-import { OmpViewProvider, workspaceMemberSessions, workspaceSessions } from "./views";
+import { listedFolders, OmpViewProvider, workspaceMemberSessions, workspaceSessions } from "./views";
 
 /** Names for the five session colours, matching their square badges. */
 const SESSION_COLOR_LABEL: Record<string, string> = {
@@ -54,14 +54,20 @@ function groupIdOf(arg: GroupContext | undefined): string | undefined {
 	return typeof arg?.group === "string" && arg.group ? arg.group : undefined;
 }
 
-export async function activate(context: vscode.ExtensionContext): Promise<void> {
+export function activate(context: vscode.ExtensionContext): void {
 	const activatedAt = Date.now();
-	const index = new SessionIndex();
+	let logWatchFailure: (message: string) => void = () => {};
+	const index = new SessionIndex({
+		first: listedFolders,
+		keep: { file: path.join(context.globalStorageUri.fsPath, "sessions.json"), version: String(context.extension.packageJSON.version) },
+		log: (message) => logWatchFailure(message),
+	});
 	const usage = new UsageService();
 	const groups = new SessionGroups(context);
 	const associations = new SessionAssociations(context);
 	associations.track(groups.knownSessionIds());
 	const tracker = new TerminalTracker(context, context.asAbsolutePath("out/hook/vscode-session-restore.js"), index, leasedSessionIds, groups, associations);
+	logWatchFailure = (message) => tracker.log.warn(message);
 
 	const newSession = async () => {
 		const config = vscode.workspace.getConfiguration("omp");
@@ -128,6 +134,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		});
 	};
 
+	// A launched omp that exits with an error or is killed reports here, with a way to resume it.
+	const reportCrash = ({ code, sessionFile, cwd }: SessionCrash) => {
+		const title = sessionFile ? index.find(sessionFile)?.title : undefined;
+		const what = code ? `omp exited with code ${code}` : "omp stopped unexpectedly";
+		const text = title ? `${what} in "${title}"` : what;
+		void vscode.window.showErrorMessage(text, ...(sessionFile ? ["Resume"] : []), "Show Log").then((choice) => {
+			if (choice === "Resume") void tracker.open({ sessionFile, cwd });
+			else if (choice) tracker.log.show(true);
+		});
+	};
+
 	// Cycles through waiting sessions in tab order, starting after the active terminal.
 	const focusNextWaiting = () => {
 		const open = [...tracker.openSessions().values()];
@@ -159,7 +176,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 	const rememberWorkspaceSessions = () => {
 		if (!vscode.workspace.workspaceFolders?.length) return;
 		void index
-			.ensure()
+			.ready()
 			.then(() => {
 				associations.track(workspaceMemberSessions(index).map((s) => s.id));
 				associations.remember();
@@ -222,7 +239,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 	const groupSessions = async (id: string): Promise<SessionInfo[]> => {
 		await index.ensure();
 		return groups.order(
-			workspaceSessions(index, associations.all()).filter((s) => groups.groupOf(s.id)?.id === id),
+			workspaceSessions(index, associations.all(), tracker.openSessions()).filter((s) => groups.groupOf(s.id)?.id === id),
 			(s) => s.id,
 		);
 	};
@@ -337,6 +354,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		// A colour, group membership, or name change re-colours the open tabs at once.
 		groups.onDidChange(() => decorations.refresh()),
 		tracker.onDidChangeState(notify),
+		tracker.onDidCrash(reportCrash),
+		// A running session the watcher missed is listed all the same.
+		tracker.onDidChange(() => {
+			for (const { sessionFile } of tracker.openSessions().values()) index.note(sessionFile);
+		}),
 		vscode.workspace.onDidChangeWorkspaceFolders(() => rememberWorkspaceSessions()),
 		vscode.commands.registerCommand("omp.focusNextWaiting", focusNextWaiting),
 		vscode.window.registerWebviewViewProvider("omp.main", view),
@@ -345,7 +367,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		// The same command with the colored π icon, for the editor tab bar.
 		vscode.commands.registerCommand("omp.newSessionFromEditorTitle", newSession),
 		vscode.commands.registerCommand("omp.refresh", () => {
-			view.refreshSessions(true);
+			void index.rescan().then(() => view.refreshSessions(true));
 			return usage.refresh();
 		}),
 		vscode.commands.registerCommand("omp.resumeSession", async () => {
@@ -353,7 +375,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 			// The picker opens at once and shows a busy bar until the first scan finishes.
 			const picked = await vscode.window.showQuickPick<vscode.QuickPickItem & { session: SessionInfo }>(
 				index.ensure().then(() =>
-					workspaceSessions(index, associations.all()).map((s) => ({
+					workspaceSessions(index, associations.all(), tracker.openSessions()).map((s) => ({
 						label: s.title,
 						description: new Date(sortByCreated ? s.created : s.modified).toLocaleString(),
 						detail: s.cwd,
@@ -413,17 +435,19 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 				void vscode.window.showWarningMessage("This session is being cleaned up. It can be deleted once that is done.");
 				return;
 			}
-			if (info && (await leaseHeld([info.id]))) {
+			const lease = info ? await leaseState([info.id]) : "unknown";
+			if (lease === "held") {
 				void vscode.window.showWarningMessage("An omp in another window or terminal is running this session. Close it before deleting the session.");
 				return;
 			}
 			const title = info?.title ?? file;
-			const ok = await vscode.window.showWarningMessage(
-				`Delete "${title}"?`,
-				{ modal: true, detail: "The session file and its subagent transcripts move to the trash." },
-				"Delete",
-			);
-			if (ok !== "Delete") return;
+			const what = "The session file and its subagent transcripts move to the trash.";
+			const [detail, button] =
+				lease === "free"
+					? [what, "Delete"]
+					: [`Could not check whether an omp in another window or terminal is running this session. Delete it only if none is.\n\n${what}`, "Delete Anyway"];
+			const ok = await vscode.window.showWarningMessage(`Delete "${title}"?`, { modal: true, detail }, button);
+			if (ok !== button) return;
 			// Subagent transcripts live in a sibling directory named like the file without `.jsonl`.
 			const dir = file.replace(/\.jsonl$/, "");
 			if (info) {
@@ -444,7 +468,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 	// VS Code waits for activation before it resolves a webview that opened the extension.
 	// Let the sidebar resolve while the tracker restores the workspace in the background.
 	void tracker.start(() => {
-		if (vscode.workspace.getConfiguration("omp").get<boolean>("focusOnStartup", true)) {
+		if (vscode.workspace.getConfiguration("omp").get<boolean>("focusOnStartup", false)) {
 			void vscode.commands.executeCommand("workbench.view.extension.omp");
 		}
 	}).then(async (ready) => {

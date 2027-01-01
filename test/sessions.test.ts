@@ -3,7 +3,9 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { after, test } from "node:test";
-import { parseSession, SessionIndex } from "../src/sessions";
+import { setImmediate } from "node:timers/promises";
+import { EventEmitter } from "node:events";
+import { bucketMayHold, parseSession, SessionIndex } from "../src/sessions";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "omp-sessions-"));
 after(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -229,6 +231,122 @@ test("SessionIndex lists the newest continuation instead of the files it superse
 	} finally {
 		index.dispose();
 	}
+});
+
+/** A session as omp 19.8.6 starts it: a record of `bytes` with the system prompt comes before the first message. */
+function withSystemPrompt(bytes: number, opts: { prompt?: string; id?: string; title?: string }): string {
+	const lines = sessionLines(opts).split("\n");
+	// The record quotes text that looks like a message, escaped as JSON does.
+	const record = JSON.stringify({ type: "committed-head", system: `"role":"user","content":[{"type":"text","text":"no prompt ${"s".repeat(bytes)}` });
+	lines.splice(2, 0, record);
+	return lines.join("\n");
+}
+
+test("parseSession finds the first prompt behind the system prompt omp 19.8.6 writes first", () => {
+	for (const kb of [77, 553]) {
+		const info = parse(withSystemPrompt(kb * 1024, { prompt: "fix the build" }));
+		assert.equal(info?.title, "fix the build", `${kb} KB in`);
+		assert.equal(info?.empty, false);
+	}
+	assert.equal(parse(withSystemPrompt(77 * 1024, {}))?.empty, true, "no prompt yet");
+	// A titled session keeps its prompt for hidePrompts.
+	const titled = parse(withSystemPrompt(77 * 1024, { title: "Named", prompt: "fix the build" }));
+	assert.equal(titled?.title, "Named");
+	assert.equal(titled?.prompt, "fix the build");
+});
+
+test("a later change to a session keeps the prompt found far into the file", (t) => {
+	const file = writeFile(path.join(tmp, "parse", `${++n}.jsonl`), withSystemPrompt(300 * 1024, { prompt: "fix the build", id: "far" }));
+	const first = parseSession(file, 1000);
+	const readSync = t.mock.method(fs, "readSync");
+	assert.deepEqual(parseSession(file, 2000, 0, first), { ...first, modified: 2000 });
+	assert.equal(readSync.mock.callCount(), 1);
+	// Another session under the same name is not the known one.
+	writeFile(file, withSystemPrompt(77 * 1024, { prompt: "something else", id: "other" }));
+	assert.equal(parseSession(file, 3000, 0, first)?.prompt, "something else");
+});
+
+test("omp's bucket names tell which folders they can stand for", () => {
+	const home = path.join(tmp, "home");
+	const app = path.join(home, "Documents", "my.app");
+	assert.equal(bucketMayHold("-Documents-my.app", app, home), true, "from the home folder on");
+	assert.equal(bucketMayHold("-Documents-my.app-packages-core", app, home), true, "a folder in it");
+	assert.equal(bucketMayHold("-Documents-other", app, home), false);
+	assert.equal(bucketMayHold("-Documents", app, home), false, "its parent");
+	const outside = process.platform === "win32" ? "D:\\work\\app" : "/work/app";
+	assert.equal(bucketMayHold(process.platform === "win32" ? "--D--work-app--" : "--work-app--", outside, home), true);
+	assert.equal(bucketMayHold("-anything", home, home), false, "the home folder puts nothing first");
+});
+
+test("SessionIndex rescans and notes a running session whose file event was lost", async (t) => {
+	const root = path.join(tmp, "noted");
+	writeFile(path.join(root, "b", "1.jsonl"), sessionLines({ title: "Old" }));
+	t.mock.method(fs, "watch", () => Object.assign(new EventEmitter(), { close() {} }));
+	const index = new SessionIndex({ root, debounceMs: 50 });
+	try {
+		await index.ensure();
+		const first = writeFile(path.join(root, "b", "2.jsonl"), sessionLines({ title: "Running" }));
+		await index.rescan();
+		assert.deepEqual(index.list().map((s) => s.title).sort(), ["Old", "Running"]);
+		index.note(first);
+		assert.equal(index.find(first)?.title, "Running");
+	} finally {
+		index.dispose();
+	}
+});
+
+test("the workspace's sessions are ready before the rest of the history is read", async () => {
+	const root = path.join(tmp, "first");
+	const folder = path.join(os.homedir(), "work", "mine");
+	for (let i = 0; i < 50; i++) writeFile(path.join(root, `-aaa-${i}`, "1.jsonl"), sessionLines({ title: "Other" }));
+	writeFile(path.join(root, "-work-mine", "1.jsonl"), sessionLines({ title: "Mine" }));
+	const index = new SessionIndex({ root, first: () => [folder] });
+	try {
+		const rest = nextChange(index);
+		await index.ready();
+		assert.deepEqual(index.list().map((s) => s.title), ["Mine"]);
+		await rest;
+		assert.equal(index.list().length, 51);
+	} finally {
+		index.dispose();
+	}
+});
+
+test("a window takes over what the last one read, and reads again only what changed", async () => {
+	const root = path.join(tmp, "kept");
+	const keep = { file: path.join(tmp, "kept-storage", "sessions.json"), version: "1" };
+	const put = (name: string, title: string, minute: number) => {
+		const file = writeFile(path.join(root, "-work", `${name}.jsonl`), sessionLines({ title }));
+		const time = new Date(Date.UTC(2026, 11, 1, 0, minute));
+		fs.utimesSync(file, time, time);
+		return file;
+	};
+	const titles = async (version = keep.version) => {
+		const index = new SessionIndex({ root, keep: { ...keep, version } });
+		try {
+			await index.ensure();
+			return index.list().map((s) => s.title).sort();
+		} finally {
+			index.dispose();
+		}
+	};
+	put("same", "same", 1);
+	put("changed", "changed", 1);
+	const deleted = put("deleted", "deleted", 1);
+	assert.deepEqual(await titles(), ["changed", "deleted", "same"]);
+	while (!fs.existsSync(keep.file)) await setImmediate();
+	const kept = fs.readFileSync(keep.file, "utf8");
+	// Same length as "same": a trimmed file keeps its time but changes size, so size is checked too.
+	put("same", "SAME", 1);
+	put("changed", "new title", 2);
+	put("added", "added", 2);
+	fs.rmSync(deleted);
+	const from = async (content: string, version?: string) => {
+		keep.file = writeFile(path.join(tmp, "kept-storage", `${++n}.json`), content);
+		return titles(version);
+	};
+	assert.deepEqual(await from(kept), ["added", "new title", "same"], "the old time and size are trusted, so only the changed file was read");
+	assert.deepEqual(await from(kept, "2"), ["SAME", "added", "new title"], "another version reads the same file again");
 });
 
 test("SessionIndex lists symlinked transcripts once and skips symlinked buckets", async (t) => {

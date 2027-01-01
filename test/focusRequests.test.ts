@@ -4,7 +4,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, test } from "node:test";
 import * as vscode from "vscode";
-import { type FocusRequest, FocusRequestHandler, launcherEnv, parseFocusRequest, takeFocusRequest, workspaceTarget } from "../src/focusRequests";
+import { launcherEnv } from "../src/config";
+import { type FocusRequest, FocusRequestHandler, parseFocusRequest, takeFocusRequest, workspaceTarget } from "../src/focusRequests";
 import type { TerminalTracker } from "../src/tracker";
 
 const ID = "c1b8e775-b0c9-4e1e-8f0a-4d3c9a430d2f";

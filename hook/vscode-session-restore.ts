@@ -1,7 +1,7 @@
 // Oh My Pi extension: report which session each VS Code terminal runs, and what it is doing.
 //
-// The OMP Code VS Code extension (omp-code) bundles this file with
-// @mystravil/omp-session-core into `out/hook/vscode-session-restore.js` and passes the
+// The OMP Code VS Code extension (omp-code) bundles this file with its local
+// @deadcrew/omp-session-core fork into `out/hook/vscode-session-restore.js` and passes the
 // bundle to every omp it launches with `-e`. Installed as a global omp extension, the
 // bundle also reports for omp started by hand in a VS Code shell terminal; loading it
 // twice writes the same record twice, which is harmless.
@@ -20,7 +20,7 @@ import {
 	type SessionStateV1,
 	type TerminalIdentity,
 	startSessionCore,
-} from "@mystravil/omp-session-core";
+} from "../packages/omp-session-core/src/index";
 import { type RequestApi, type RequestContext, RequestServer } from "./requests";
 
 const MAP_DIRNAME = "vscode-terminals";
@@ -150,6 +150,7 @@ function write(state: SessionStateV1 | undefined): void {
 		terminalId: terminal.vscodeTerminal,
 		pid: terminal.pid,
 		ppid: terminal.ppid,
+		launcherPpid: terminal.launcherPpid,
 		sessionFile: target.sessionFile,
 		sessionId: state.sessionId,
 		cwd: state.cwd,
@@ -208,9 +209,10 @@ function exitedDeliberately(sessionFile: string): boolean {
 				// The initial partial line is irrelevant.
 			}
 		}
-	} catch {
-		// Unreadable session: keep the record; VS Code prunes records of dead processes.
-		return false;
+	} catch (err) {
+		// No file: omp ended before the first prompt, so there is nothing to restore. Any other
+		// error keeps the record; VS Code prunes records of dead processes.
+		return (err as NodeJS.ErrnoException).code === "ENOENT";
 	} finally {
 		if (fd !== undefined) fs.closeSync(fd);
 	}

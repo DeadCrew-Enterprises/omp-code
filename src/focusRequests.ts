@@ -2,9 +2,10 @@ import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { agentDir } from "./config";
+import { agentDir, launcherEnv } from "./config";
 import { findLauncher, parseEnvelope, sweep, takeMatching, watchRequests } from "./launchRequests";
 import type { TerminalTracker } from "./tracker";
+import type { DirWatcher } from "./watch";
 
 // Focus requests let another program on this machine (a session dashboard, for one) bring an omp
 // session's terminal to the front. The window that runs the session shows the terminal and, when
@@ -55,17 +56,6 @@ export function workspaceTarget(workspaceFile: UriLike | undefined, folders: rea
 	return folders?.find((f) => f.uri.scheme === "file")?.uri.fsPath;
 }
 
-// What VS Code strips from the environment of the processes it starts for the user
-// (`sanitizeProcessEnvironment` in its main process bundle). The extension host runs with
-// variables that make a launched Code.exe run as plain Node (`ELECTRON_RUN_AS_NODE`) or take this
-// window's state for its own.
-const HOST_ENV = [/^ELECTRON_.+$/, /^VSCODE_(?!(PORTABLE|SHELL_LOGIN|ENV_REPLACE|ENV_APPEND|ENV_PREPEND)).+$/, /^SNAP(|_.*)$/, /^GDK_PIXBUF_.+$/];
-
-/** `env` without the variables that belong to the extension host. */
-export function launcherEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-	return Object.fromEntries(Object.entries(env).filter(([key]) => !HOST_ENV.some((pattern) => pattern.test(key))));
-}
-
 /**
  * Brings the window that has `workspace` open to the front: runs the launcher on it, detached,
  * with no shell. That process hands its arguments to the running VS Code and exits; VS Code then
@@ -89,7 +79,7 @@ export function raiseWindow(workspace: string): Promise<void> {
 
 /** Takes focus requests for sessions that run in this window's terminals and brings them to the front. Local windows only. */
 export class FocusRequestHandler implements vscode.Disposable {
-	private watcher: fs.FSWatcher | undefined;
+	private watcher: DirWatcher | undefined;
 
 	constructor(
 		private readonly tracker: Pick<TerminalTracker, "terminalOf" | "log">,
@@ -101,7 +91,7 @@ export class FocusRequestHandler implements vscode.Disposable {
 	start(): void {
 		fs.mkdirSync(this.dir, { recursive: true });
 		sweep(this.dir);
-		this.watcher = watchRequests(this.dir, (name) => this.consider(name));
+		this.watcher = watchRequests(this.dir, (name) => this.consider(name), (m) => this.tracker.log.warn(m));
 	}
 
 	private consider(name: string): void {
@@ -126,6 +116,6 @@ export class FocusRequestHandler implements vscode.Disposable {
 	}
 
 	dispose(): void {
-		this.watcher?.close();
+		this.watcher?.dispose();
 	}
 }

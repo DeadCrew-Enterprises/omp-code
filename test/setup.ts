@@ -86,12 +86,14 @@ const stub = {
 	ThemeIcon,
 	ThemeColor,
 	ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
+	StatusBarAlignment: { Left: 1, Right: 2 },
 	TerminalLocation: { Panel: 1, Editor: 2 },
 	ViewColumn: { Active: -1 },
 	TerminalExitReason: { Shutdown: "shutdown" },
 	TabInputTerminal,
 	TabInputText,
 	TabInputWebview,
+	env: { language: "en", appName: "VS Code", clipboard: { writeText: async () => undefined } },
 	commands: {
 		executeCommand: async (command: string, ...args: unknown[]) => {
 			commands.push(command);
@@ -112,6 +114,9 @@ const stub = {
 		createOutputChannel: () => ({ info() {}, warn() {}, dispose() {} }),
 		showWarningMessage: async (): Promise<string | undefined> => undefined,
 		showInformationMessage: async (): Promise<string | undefined> => undefined,
+		showErrorMessage: async (): Promise<string | undefined> => undefined,
+		createStatusBarItem: () => ({ show() {}, hide() {}, dispose() {} }),
+		onDidChangeWindowState: new EventEmitter<{ focused: boolean }>().event,
 		createTerminal: (options: Record<string, unknown>) => {
 			const terminal = area.createTerminal(options);
 			terminals.push(options);

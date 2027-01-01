@@ -8,8 +8,8 @@ import { afterEach, test } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import * as vscode from "vscode";
 import { normPath } from "../src/config";
-import { anyHeld, leaseHeld } from "../src/lease";
-import type { SessionIndex, SessionInfo } from "../src/sessions";
+import { anyHeld, leaseHeld, readLease } from "../src/lease";
+import { SessionIndex, type SessionInfo } from "../src/sessions";
 import { SessionGroups } from "../src/sessionGroups";
 import { type LaunchOptions, orphanedOmp, TerminalTracker, TERMINAL_ENV } from "../src/tracker";
 import type { FakeTerminal } from "./editorArea";
@@ -883,4 +883,132 @@ test("an omp started by hand in a shell is not restarted", async () => {
 	assert.equal(launched.length, 0);
 	child.kill("SIGKILL");
 	t.dispose();
+});
+
+test("restore finds a saved session that /move moved by its unchanged file name", async () => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "omp-tracker-moved-"));
+	const sessions = new SessionIndex({ root });
+	const name = "2026-12-15T04-11-38-977Z_01a277e6-1c61-745f-b11c-fcd424f53d96.jsonl";
+	const write = (bucket: string, file: string, id: string, cwd: string) => {
+		fs.mkdirSync(path.join(root, bucket), { recursive: true });
+		const header = [JSON.stringify({ type: "title", v: 1, title: "t" }), JSON.stringify({ type: "session", id, cwd, timestamp: "2026-12-15T04:11:38.977Z" })];
+		fs.writeFileSync(path.join(root, bucket, file), `${header.join("\n")}\n`);
+		return path.join(root, bucket, file);
+	};
+	try {
+		const moved = write("-new", name, "01a277e6-1c61-745f-b11c-fcd424f53d96", "C:\\work\\new");
+		const kept = write("-old", "2026-12-14T00-00-00-000Z_kept.jsonl", "kept", "C:\\work\\old");
+		const t = new TerminalTracker({} as vscode.ExtensionContext, "hook.ts", sessions);
+		const { locate } = t as unknown as { locate(saved: { sessionFile: string; cwd: string }[]): Promise<{ sessionFile: string; cwd: string }[]> };
+		const found = await locate.call(t, [
+			{ sessionFile: path.join(root, "-old", name), cwd: "C:\\work\\old" },
+			{ sessionFile: kept, cwd: "C:\\work\\old" },
+			{ sessionFile: path.join(root, "-old", "2026-12-13T00-00-00-000Z_deleted.jsonl"), cwd: "C:\\work\\old" },
+		]);
+		assert.deepEqual(found, [
+			{ sessionFile: moved, cwd: "C:\\work\\new" },
+			{ sessionFile: kept, cwd: "C:\\work\\old" },
+		]);
+		sessions.dispose();
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("reports from an omp started inside this session do not take over its row", () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-tracker-nested-"));
+	testing.values.set("omp.agentDir", dir);
+	const ctx = { workspaceState: { get: () => [], update: async () => {} } } as unknown as vscode.ExtensionContext;
+	const t = new TerminalTracker(ctx, "hook.ts", index);
+	const inner = t as unknown as {
+		track(terminal: vscode.Terminal, key: string, cwd: string, sessionFile?: string): { pid?: number; foreignPid?: number; sessionFile?: string; state?: string; reported: boolean };
+		applyMapFile(file: string): void;
+	};
+	try {
+		const terminal = { name: "t" } as unknown as vscode.Terminal;
+		const entry = inner.track(terminal, "key-nested", "C:\\work", OLD);
+		entry.pid = process.pid;
+		entry.reported = true;
+		const file = path.join(dir, "vscode-terminals", "key-nested.json");
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.writeFileSync(file, JSON.stringify({ pid: process.ppid, ppid: process.pid, sessionFile: NEW, state: "waiting" }));
+		inner.applyMapFile(file);
+		assert.equal(entry.sessionFile, OLD);
+		assert.equal(entry.state, undefined);
+		assert.equal(entry.foreignPid, process.ppid);
+	} finally {
+		t.dispose();
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("a launched omp that exits with an error fires a crash notice and counts as closed", () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-tracker-crash-"));
+	testing.values.set("omp.agentDir", dir);
+	const ctx = { workspaceState: { get: () => [], update: async () => {} } } as unknown as vscode.ExtensionContext;
+	const t = new TerminalTracker(ctx, "hook.ts", index);
+	const crashes: { code: number; sessionFile?: string; cwd: string }[] = [];
+	t.onDidCrash((c) => crashes.push(c));
+	const inner = t as unknown as {
+		track(terminal: vscode.Terminal, key: string, cwd: string, sessionFile?: string): { reported: boolean; ended?: boolean };
+		onClose(terminal: vscode.Terminal): void;
+	};
+	try {
+		const terminal = { name: "t", exitStatus: { code: 3, reason: "user" }, dispose() {} } as unknown as vscode.Terminal;
+		const entry = inner.track(terminal, "key-crash", "C:\\work", OLD);
+		entry.reported = true;
+		inner.onClose(terminal);
+		assert.equal(entry.ended, true);
+		assert.deepEqual(crashes, [{ code: 3, terminal, sessionFile: OLD, cwd: "C:\\work" }]);
+		assert.equal(t.openSessions().has(normPath(OLD)), false);
+	} finally {
+		t.dispose();
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("a killed omp in an adopted shell is forgotten, and a dead launched omp ends after the launcher grace period", () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-tracker-alive-"));
+	testing.values.set("omp.agentDir", dir);
+	const ctx = { workspaceState: { get: () => [], update: async () => {} } } as unknown as vscode.ExtensionContext;
+	const t = new TerminalTracker(ctx, "hook.ts", index);
+	const inner = t as unknown as {
+		track(terminal: vscode.Terminal, key: string, cwd: string, sessionFile?: string): { key: string; pid?: number; reported: boolean; ended?: boolean; state?: string; deadSince?: number };
+		checkAlive(): void;
+		pids: Map<vscode.Terminal, number>;
+	};
+	try {
+		const deadPid = 2_147_483_647;
+		const adoptedTerminal = { name: "shell" } as unknown as vscode.Terminal;
+		const adopted = inner.track(adoptedTerminal, "pid-123", "C:\\work", OLD);
+		adopted.pid = deadPid;
+		adopted.reported = true;
+		adopted.state = "working";
+		inner.checkAlive();
+		assert.equal(t.openSessions().has(normPath(OLD)), false, "the shell stays open but omp is gone");
+
+		const launchedTerminal = { name: "omp" } as unknown as vscode.Terminal;
+		inner.pids.set(launchedTerminal, process.pid);
+		const launched = inner.track(launchedTerminal, "key-dead", "C:\\work", NEW);
+		launched.pid = deadPid;
+		launched.reported = true;
+		launched.state = "working";
+		inner.checkAlive();
+		assert.equal(launched.ended, undefined, "the launcher may start a new omp for a restart");
+		assert.equal(launched.state, undefined);
+		launched.deadSince = Date.now() - 61_000;
+		inner.checkAlive();
+		assert.equal(launched.ended, true);
+		assert.equal(t.openSessions().has(normPath(NEW)), false);
+	} finally {
+		t.dispose();
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("readLease distinguishes held, ignored, unknown, and free sessions", () => {
+	assert.equal(readLease(JSON.stringify({ held: ["a"], unknown: ["b"] }), ["a"]), "held");
+	assert.equal(readLease(JSON.stringify({ held: ["a"], unknown: ["b"] }), ["b"]), "unknown");
+	assert.equal(readLease(JSON.stringify({ held: ["a"], unknown: ["b"] }), ["c"]), "free");
+	assert.equal(readLease(JSON.stringify({ held: [] }), ["c"]), "free");
 });

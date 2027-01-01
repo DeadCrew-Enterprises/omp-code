@@ -1,4 +1,5 @@
 src/**
+packages/**
 hook/**
 node_modules/**
 **/*.map

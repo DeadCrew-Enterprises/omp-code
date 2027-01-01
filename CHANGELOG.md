@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.4
+
+- Restoring a session that `/move` or `omp mv` moved while VS Code was closed finds the session again by its unchanged file name and rewrites its saved cwd.
+- Session parsing reads past omp 19.8.6's system prompt (up to 1 MB) to find the first prompt, so untitled sessions are no longer treated as empty. New setting `omp.sessions.hidePrompts` hides sessions whose first prompt matches regular expressions, unless they are open.
+- Usage view overhaul: limits layout with one meter per limit and account rows (or per-account layout), account names from `omp.usage.accountNames` and `usage-names.json`, pooled multi-account totals, saved resets and expiry, stale readings and past-reset states, pace verdicts, folded limits, `omp pass` provider naming, missing-omp guidance, and per-window limit warnings. Usage rules live in the local `@deadcrew/omp-usage` fork in `packages/omp-usage`.
+- The hook now uses the local `@deadcrew/omp-session-core` 0.1.6 fork in `packages/omp-session-core`: `/move` is followed by the core too, denied or blocked questions keep waiting state accurate, repeated approval ids are handled separately, and Windows restart-launcher parents are reported. All `@mystravil` package dependencies are removed.
+- Directory watchers recover after errors, deleted/missing folders and macOS self-events; `OMP: Refresh` rescans sessions, a running session missed by the watcher is noted, and the session list stays cached in global storage for faster starts with workspace sessions read first.
+- Killed or crashed omp sessions are detected by PID, crashed launches show an error with **Resume**, and an omp started inside another omp no longer takes over its row.
+- Deleting a session warns with **Delete Anyway** when its lease cannot be checked; Windows `.cmd`/`.bat` executable spawn errors are reported instead of hanging refresh.
+- Launch requests use `<key>.ended` markers so a window opened for a request closes when the requester ends its last session, not when it is closed in VS Code; request/focus watchers recover like session watchers.
+- `omp.focusOnStartup` now defaults to off; extension activation is synchronous and starts with the window.
+
 ## 0.2.3
 
 - Sessions moved with `/move` keep their place, title, group, and openable file path even when the new home directory is outside the workspace. The hook now follows a session's session file and cwd when omp moves them without changing the session id, and the session index retries files read while they were being moved.

@@ -1,8 +1,9 @@
-// Stands in for @mystravil/omp-session-core so the hook tests can publish exact states. The
-// real core derives the terminal from omp's ctx, a TTY stdout and the environment, which a test
-// runner lacks; its state rules are tested in its own repo. Import this before the hook.
+// Stands in for the local @deadcrew/omp-session-core fork so the hook tests can publish exact
+// states. The real core derives the terminal from omp's ctx, a TTY stdout and the environment,
+// which a test runner lacks; its state rules are tested in packages/omp-session-core. Import this
+// before the hook.
 import Module = require("node:module");
-import type { OmpExtensionApi, SessionCore, SessionStateV1 } from "@mystravil/omp-session-core";
+import type { OmpExtensionApi, SessionCore, SessionStateV1 } from "../packages/omp-session-core/src/index";
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
 
@@ -66,5 +67,5 @@ export function emit(event: string, payload: unknown = {}): void {
 const loader = Module as unknown as { _load(request: string, ...rest: unknown[]): unknown };
 const load = loader._load;
 loader._load = function (request: string, ...rest: unknown[]) {
-	return request === "@mystravil/omp-session-core" ? { startSessionCore } : load.call(this, request, ...rest);
+	return request.replace(/\\/g, "/").endsWith("packages/omp-session-core/src/index") ? { startSessionCore } : load.call(this, request, ...rest);
 };

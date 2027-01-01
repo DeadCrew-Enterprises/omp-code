@@ -4,8 +4,8 @@ A VS Code sidebar for [Oh My Pi](https://github.com/can1357/oh-my-pi) (`omp`), t
 
 <img src="media/screenshot.png" alt="The OMP sidebar: usage meters for Claude and Codex, and the session list grouped by Open, Today, and Yesterday" width="340">
 
-- **Usage limits.** Shows the output of `omp usage` per provider, with a countdown and the local reset time. Optional status bar item and a warning when a limit gets close.
-- **Session history.** Lists your omp sessions for the current workspace, or all of them, grouped by date or folder. Groups collapse, and a folder group's `+` starts a new session there. Click a session to resume it in a terminal.
+- **Usage limits.** Shows the output of `omp usage`: a meter for each limit, how far usage is under or over an even pace or when the limit runs out, and the time of the reset. With two or more accounts of one provider, the meter counts them together and each account has a row under it with its own pace; click a limit to fold it to one line. Lists saved resets and when they expire. Optional status bar item and a warning when a limit gets close.
+- **Session history.** Lists your omp sessions for the current workspace, or all of them, grouped by date or folder. Groups collapse, and a folder group's `+` starts a new session there. Click a session to resume it in a terminal. Sessions whose first prompt matches `omp.sessions.hidePrompts` stay out unless they are open.
 - **Session groups.** Keep related sessions together under a name and colour: choose **Move Session to Group...** on a row's context menu, or drag it onto a group. A group's sessions open in one shared editor group and stay together in the list. Drag group headers to reorder them.
 - **Live status.** Each open session's dot says what it is doing: green and pulsing while it processes a prompt or runs a tool call, blue and pulsing while it waits on your answer or approval, orange and pulsing while it waits on subagents it spawned, and steady green when idle. Notifies you, in VS Code or through the OS, when a background session finishes or asks a question.
 - **Startup progress.** The sidebar shows queued sessions while their terminals open and agents start in parallel. Each starting row shows elapsed time and lets you cancel that terminal. Saved conversations stay in your history.
@@ -28,7 +28,7 @@ If you used OMP Session Manager (`mystravil.omp-manager`), uninstall it first: b
 
 ## How it works
 
-The extension launches every omp with `-e <extension>/out/hook/vscode-session-restore.js`. That omp extension, built on [omp-session-core](https://github.com/MYSTRAVIL/omp-session-core), writes a small record to `<agentDir>/vscode-terminals/` when a session starts or switches, and when the agent starts working, stops, asks a question, waits on a tool approval, or opens a plan review. The sidebar reads those records to map terminals to sessions and to show status.
+The extension launches every omp with `-e <extension>/out/hook/vscode-session-restore.js`. That omp extension is built on our local `@deadcrew/omp-session-core` fork in [packages/omp-session-core](packages/omp-session-core), which follows the session and reports when the agent starts working, stops, asks a question, waits on a tool approval or opens a plan review. It writes a small record to `<agentDir>/vscode-terminals/`; the sidebar reads those records to map terminals to sessions and to show status. Usage rules live in our local `@deadcrew/omp-usage` fork in [packages/omp-usage](packages/omp-usage).
 
 While a window is open it touches a heartbeat beside each record. A window that crashes or is reopened leaves its omp processes running under VS Code's pty host, which stops reading their output, so they hang. Every window ends omp whose heartbeat went stale, at startup and every ten seconds after, and then restores the sessions they held, so those resume instead of forking. Opening such a session from the sidebar ends its orphan first instead of offering a fork. A session another live window runs is left to that window. Time the machine spends asleep does not count: after a wake, every window and omp gives the heartbeats ten seconds to resume before it judges one stale, so closing the lid does not end any session.
 
@@ -130,7 +130,7 @@ A window takes a request when it is valid, has not reached `expiresAt`, has no c
 
 The window leaves the request and the claim in place; the requester deletes them. Activation deletes requests that expired over an hour ago with their claims, and leftover claims and `.tmp` files of that age.
 
-When no window claims a request in time, the requester can claim it itself, run the launcher for `cwd`, and write a second request with `newWindow: true` for the new window to claim. That window is marked as opened for a launch request. A window that was already open is never marked, and a reload forgets the mark. When the last omp terminal in a marked window closes, the window closes too, unless `omp.closeLaunchedWindow` is off. VS Code still asks about unsaved files. A session that exits with an error keeps its tab, so the window stays until you close that tab.
+When no window claims a request in time, the requester can claim it itself, run the launcher for `cwd`, and write a second request with `newWindow: true` for the new window to claim. That window is marked as opened for a launch request. A window that was already open is never marked, and a reload forgets the mark. When the requester ends the last omp session in a marked window, it writes `<key>.ended` beside the request, where `key` is the session's `OMP_VSCODE_TERMINAL`; the window consumes the marker and closes, unless `omp.closeLaunchedWindow` is off. Ending or closing the last session in VS Code keeps the window open. VS Code still asks about unsaved files.
 
 ## Focus requests
 
@@ -204,18 +204,20 @@ On macOS, use `Cmd` instead of `Ctrl`.
 | `omp.terminalColor` | empty | Theme color id for omp terminal tabs, for example `terminal.ansiMagenta`. |
 | `omp.restoreOnStartup` | `always` | Reopen the sessions that were open when VS Code closed, in the editor groups and tab positions they had: `always`, `ask`, or `never`. |
 | `omp.restoreContinuesTurns` | `false` | Restore with `omp --restore` instead of `--resume`, so a turn that VS Code closing or crashing cut off goes on, with its subagents. Needs omp 18.10.3 or later. |
-| `omp.focusOnStartup` | `true` | Open the OMP sidebar at startup instead of the last active view, such as Explorer. |
-| `omp.closeLaunchedWindow` | `true` | Close a window that was opened for a [launch request](#launch-requests), such as a session started on the phone through omp-remote, when its last omp session ends. Other windows never close. |
+| `omp.focusOnStartup` | `false` | Open the OMP sidebar when VS Code starts instead of restoring the last active view, such as Explorer. |
+| `omp.closeLaunchedWindow` | `true` | Close a window that was opened for a [launch request](#launch-requests), such as a session started on the phone through omp-remote, when the requester ends its last omp session. Ending a session in VS Code keeps the window open. Other windows never close. |
 
 ### Usage
 
 | Setting | Default | Description |
 | --- | --- | --- |
 | `omp.usage.refreshMinutes` | `5` | Refresh interval while the sidebar or status bar item shows usage. |
-| `omp.usage.warnPercent` | `80` | Percent at which a meter turns to the warning color. |
-| `omp.usage.providers` | `[]` | Providers to show. Empty shows all. |
+| `omp.usage.warnPercent` | `80` | Percent at which a meter turns to the warning color. A limit that will run out before its reset turns to it sooner. |
+| `omp.usage.layout` | `limits` | What the usage view lists first: one meter per limit with account rows under it (`limits`), or per-account sections under totals (`accounts`). |
+| `omp.usage.providers` | `[]` | Providers to show. Empty shows all. `stencil` is shown as `omp pass`. |
 | `omp.usage.resetDisplay` | `both` | Show the reset as a `countdown`, the local `time`, or `both`. |
-| `omp.usage.showPace` | `true` | Mark the even-pace point on each meter and show how far under or over pace usage is. |
+| `omp.usage.showPace` | `true` | Mark the even-pace point on each meter and say how far under or over pace usage is. Off, only a limit that runs out before its reset or is used up says so. |
+| `omp.usage.accountNames` | `{}` | Your own names for accounts, keyed by the email `omp usage` lists, such as `{ "me@example.com": "work" }`. |
 | `omp.usage.statusBar` | `false` | Show the most-used limit in the status bar. |
 | `omp.usage.notifyOnWarn` | `true` | Notify once per reset window when a limit reaches the warn percent. |
 
@@ -225,7 +227,8 @@ On macOS, use `Cmd` instead of `Ctrl`.
 | --- | --- | --- |
 | `omp.sessions.scope` | `workspace` | List sessions from the open workspace, or `all`. The workspace includes the same folders in other git worktrees of their repositories, as omp's resume picker does. |
 | `omp.sessions.maxShown` | `300` | Most sessions listed. Open sessions always show. |
-| `omp.sessions.showEmpty` | `false` | List sessions that have no prompt yet. |
+| `omp.sessions.showEmpty` | `false` | List sessions that have no prompt yet. Open sessions always show. |
+| `omp.sessions.hidePrompts` | `[]` | Regular expressions. Sessions whose first prompt matches are left out unless they are open in a terminal. The prompt is matched as listed: one line, at most 120 characters. |
 | `omp.sessions.sortBy` | `modified` | Sort newest first by `modified` or `created`. |
 | `omp.sessions.groupBy` | `date` | Group the list by `date`, by `folder`, or not at all (`none`). Open sessions always come first. Archived sessions are split the same way inside **Archived**. In a workspace with several root folders, every row names its root. |
 | `omp.sessions.warnMemoryMB` | `700` | Show a warning icon on an open session whose omp uses more memory than this, in MB. A new omp takes about 220 MB before it does anything. `0` turns the warning off. |
