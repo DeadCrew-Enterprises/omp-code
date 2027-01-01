@@ -1,6 +1,6 @@
 # OMP Code
 
-A VS Code sidebar for [Oh My Pi](https://github.com/can1357/oh-my-pi) (`omp`), the terminal coding agent. It began as a fork of [OMP Session Manager](https://github.com/MYSTRAVIL/vscode-omp-manager).
+A VS Code sidebar for [Oh My Pi](https://github.com/can1357/oh-my-pi) (`omp`), the terminal coding agent.
 
 <img src="media/screenshot.png" alt="The OMP sidebar: usage meters for Claude and Codex, and the session list grouped by Open, Today, and Yesterday" width="340">
 
@@ -12,7 +12,7 @@ A VS Code sidebar for [Oh My Pi](https://github.com/can1357/oh-my-pi) (`omp`), t
 - **Restore on startup.** Reopens the omp sessions that were open when VS Code closed, in the editor groups and tab positions they had. Can ask first.
 - **Session details and cleanup.** See how much memory, disk and context a session uses, and compact, trim or restart it from the same place. A warning icon marks sessions that have grown too large.
 - **Context menu.** Open in editor or panel, copy the session id or file path, reveal the session file, delete a closed session, show its details.
-- **Launch requests.** Another program on the same machine, such as [omp-remote](https://github.com/MYSTRAVIL/omp-remote), can start omp in the window that has the project open, or in a new window.
+- **Launch requests.** Another program on the same machine, such as omp-remote, can start omp in the window that has the project open, or in a new window.
 - **Focus requests.** Another program on the same machine, such as a dashboard of your sessions, can bring a session's terminal to the front: the window that runs it shows the terminal and raises itself.
 
 ## Requirements
@@ -24,7 +24,7 @@ A VS Code sidebar for [Oh My Pi](https://github.com/can1357/oh-my-pi) (`omp`), t
 
 Install **OMP Code** from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=DeadCrewEnterprises.omp-code) or [Open VSX](https://open-vsx.org/extension/DeadCrewEnterprises/omp-code), or download the `.vsix` from the latest [GitHub release](https://github.com/DeadCrew-Enterprises/omp-code/releases) and install it with `code --install-extension omp-code-<version>.vsix`.
 
-If you used OMP Session Manager (`mystravil.omp-manager`), uninstall it first: both extensions run omp sessions and would restore them twice. OMP Code is a different extension to VS Code, so it starts without the old one's open-session list and groups.
+If you used the older OMP Session Manager extension, uninstall it first: both extensions run omp sessions and would restore them twice. OMP Code is a different extension to VS Code, so it starts without the old one's open-session list and groups. See [Credits](#credits) for the old extension id.
 
 ## How it works
 
@@ -258,6 +258,10 @@ npm test        # unit tests with a vscode stub
 1. Add a `## <version>` section to `CHANGELOG.md`.
 2. Run `npm version patch` (or `minor`, `major`). It bumps `package.json`, commits, and tags `v<version>`.
 3. Run `git push --follow-tags`. The Publish workflow tests, packages, publishes the extension to the Visual Studio Marketplace and Open VSX, and creates a GitHub release with the `.vsix` and the changelog section as notes.
+
+## Credits
+
+OMP Code began as a fork of [OMP Session Manager](https://github.com/MYSTRAVIL/vscode-omp-manager) 0.6.1 by MYSTRAVIL; the old extension id is `mystravil.omp-manager`. Launch requests and focus requests are designed for [omp-remote](https://github.com/MYSTRAVIL/omp-remote) and other tools in the same ecosystem. The local package forks in `packages/` retain their upstream MIT copyright notices.
 
 ## License
 

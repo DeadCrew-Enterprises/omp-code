@@ -1,11 +1,11 @@
 # Changelog
 
-## 0.2.4
+## 0.3.0
 
 - Restoring a session that `/move` or `omp mv` moved while VS Code was closed finds the session again by its unchanged file name and rewrites its saved cwd.
 - Session parsing reads past omp 19.8.6's system prompt (up to 1 MB) to find the first prompt, so untitled sessions are no longer treated as empty. New setting `omp.sessions.hidePrompts` hides sessions whose first prompt matches regular expressions, unless they are open.
 - Usage view overhaul: limits layout with one meter per limit and account rows (or per-account layout), account names from `omp.usage.accountNames` and `usage-names.json`, pooled multi-account totals, saved resets and expiry, stale readings and past-reset states, pace verdicts, folded limits, `omp pass` provider naming, missing-omp guidance, and per-window limit warnings. Usage rules live in the local `@deadcrew/omp-usage` fork in `packages/omp-usage`.
-- The hook now uses the local `@deadcrew/omp-session-core` 0.1.6 fork in `packages/omp-session-core`: `/move` is followed by the core too, denied or blocked questions keep waiting state accurate, repeated approval ids are handled separately, and Windows restart-launcher parents are reported. All `@mystravil` package dependencies are removed.
+- The hook now uses the local `@deadcrew/omp-session-core` 0.1.6 fork in `packages/omp-session-core`: `/move` is followed by the core too, denied or blocked questions keep waiting state accurate, repeated approval ids are handled separately, and Windows restart-launcher parents are reported. All upstream npm package dependencies are removed.
 - Directory watchers recover after errors, deleted/missing folders and macOS self-events; `OMP: Refresh` rescans sessions, a running session missed by the watcher is noted, and the session list stays cached in global storage for faster starts with workspace sessions read first.
 - Killed or crashed omp sessions are detected by PID, crashed launches show an error with **Resume**, and an omp started inside another omp no longer takes over its row.
 - Deleting a session warns with **Delete Anyway** when its lease cannot be checked; Windows `.cmd`/`.bat` executable spawn errors are reported instead of hanging refresh.
@@ -54,7 +54,7 @@
 
 ## 0.1.0
 
-First release as OMP Code, a fork of [OMP Session Manager](https://github.com/MYSTRAVIL/vscode-omp-manager) 0.6.1 by MYSTRAVIL. Its extension id is `crioux.omp-code`: uninstall `mystravil.omp-manager` before installing it, or both restore your sessions.
+First release as OMP Code, a fork of OMP Session Manager 0.6.1. Its extension id is `crioux.omp-code`: uninstall the older OMP Session Manager extension before installing it, or both restore your sessions.
 
 - Session groups: named, coloured groups that hold sessions whether they are open or closed. Assign a session from its row or by dragging it onto a group, reorder sessions inside a group and groups in the list by dragging, and set a colour per group or per session. A group's sessions share one editor group (`omp.terminalTabsPerGroup`), and their terminal tabs take its colour.
 - A resumed session rejoins its group, with its colour and place, also in a window that VS Code gave new workspace storage, such as an untitled workspace saved to a file. A session omp moves to a new file keeps its place.

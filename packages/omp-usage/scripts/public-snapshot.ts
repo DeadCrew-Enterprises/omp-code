@@ -21,7 +21,7 @@ const IDENTIFIERS = [
 ].join("|");
 // Public commits carry GitHub's noreply address, never the mail address in the local git config.
 // Tag a release with the same identity (CLAUDE.md, Release).
-const IDENTITY = { name: "MYSTRAVIL", email: "58272034+MYSTRAVIL@users.noreply.github.com" };
+const IDENTITY = { name: "DeadCrew Enterprises", email: "DeadCrew-Enterprises@users.noreply.github.com" };
 
 const message = process.argv[2];
 if (!message) {
